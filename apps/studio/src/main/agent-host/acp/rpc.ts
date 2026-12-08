@@ -53,6 +53,7 @@ export class StdioRpc {
   private buffer = '';
   private nextId = 1;
   private closed = false;
+  private closing = false;
   private exited = false;
   private readonly deadlineMs: number;
 
@@ -85,7 +86,8 @@ export class StdioRpc {
     this.child.on('exit', (code, signal) => {
       this.exited = true;
       this.fail(new RpcClosedError(`the agent exited (${signal ?? String(code)})`));
-      this.handlers.onExit?.(code, signal);
+      // A close we asked for is already reported by its caller; only an unexpected exit is news.
+      if (!this.closing) this.handlers.onExit?.(code, signal);
     });
   }
 
@@ -125,6 +127,7 @@ export class StdioRpc {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.closing = true;
     for (const [, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(new RpcClosedError('the session closed'));

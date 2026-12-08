@@ -103,6 +103,22 @@ describe('StdioRpc', () => {
     }
   });
 
+  it('does not report an exit it asked for', async () => {
+    const exits: unknown[] = [];
+    const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 }, { onExit: (code) => exits.push(code) });
+    peer.close();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(exits).toEqual([]);
+  });
+
+  it('reports an exit nobody asked for', async () => {
+    const exit = deferred<number | null>();
+    new StdioRpc(process.execPath, ['-e', 'process.exit(3)'], { deadlineMs: 5_000 }, {
+      onExit: (code) => exit.resolve(code),
+    });
+    expect(await exit.promise).toBe(3);
+  });
+
   it('launches a batch shim on Windows', async () => {
     if (!isWindows()) return;
     const shim = join(scratch, 'opencode.cmd');

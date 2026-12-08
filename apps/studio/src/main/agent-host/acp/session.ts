@@ -34,8 +34,8 @@ const TERMINAL_TOOL_STATUS: ReadonlySet<string> = new Set(['completed', 'failed'
 
 export interface AcpSessionOptions {
   readonly cwd: string;
-  /** The `opencode` executable, resolved by the caller so this module does no PATH walking. */
-  readonly bin: string;
+  /** The `opencode` executable, resolved by the caller so this module does no PATH walking. Absent means it was not found: this session must not guess at one. */
+  readonly bin?: string;
   /** The login-shell environment the executable was found in; absent means the inherited one. */
   readonly env?: Env;
   readonly onEvent: (event: StudioEvent) => void;
@@ -67,6 +67,40 @@ interface SessionNewResult {
   configOptions?: readonly ConfigOption[];
   modes?: { currentModeId?: string; availableModes?: readonly { id?: string; name?: string }[] };
   models?: { currentModelId?: string; availableModels?: readonly { modelId?: string; name?: string; description?: string }[] };
+}
+
+interface AgentCapabilities {
+  loadSession?: boolean;
+  mcpCapabilities?: { http?: boolean; sse?: boolean };
+  sessionCapabilities?: { resume?: unknown; load?: unknown };
+}
+
+interface InitializeResult {
+  agentCapabilities?: AgentCapabilities;
+  authMethods?: readonly unknown[];
+  agentInfo?: { name?: string; version?: string };
+}
+
+export interface AcpCapabilities {
+  /** `session/resume` exists: reconnect without replaying history into Onlook's transcript. */
+  canResume: boolean;
+  /** The agent connects to remote MCP servers itself, which is the only way Onlook's server reaches it. */
+  canHttpMcp: boolean;
+}
+
+export function acpCapabilities(capabilities: AgentCapabilities | undefined): AcpCapabilities {
+  return {
+    canResume: capabilities?.sessionCapabilities?.resume !== undefined,
+    canHttpMcp: capabilities?.mcpCapabilities?.http === true,
+  };
+}
+
+/** An answer that is not even an object must not read as a session that started. */
+export function sessionAnswer(value: unknown, method: string): SessionNewResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${method} answered no session`);
+  const answer = value as SessionNewResult;
+  if (answer.sessionId !== undefined && typeof answer.sessionId !== 'string') throw new Error(`${method} answered a non-string session id`);
+  return answer;
 }
 
 interface AcpUpdate {
@@ -228,6 +262,17 @@ export class AcpSession implements AgentBackend {
   }
 
   private async connect(): Promise<void> {
+    const bin = this.opts.bin;
+    if (bin === undefined) {
+      // Nothing was resolved: never hand a bare name to `spawn`, which would search a PATH the
+      // resolver just refused.
+      const message = 'opencode was not found on the user PATH';
+      this.log.push({ type: 'session.error', message, code: 'cli_missing' });
+      this.opts.onConnection({ status: 'cli_missing', harness: 'opencode', detail: message });
+      this.publishState();
+      return;
+    }
+
     const handlers: RpcHandlers = {
       onNotification: (method, params) => this.onNotification(method, params),
       onRequest: (id, method, params) => this.onRequest(id, method, params),
@@ -241,7 +286,7 @@ export class AcpSession implements AgentBackend {
 
     // `acp` takes no `--cwd`: the project is the child's working directory, nothing else.
     const peer = new StdioRpc(
-      this.opts.bin,
+      bin,
       ['acp'],
       { cwd: this.cwd, ...(this.opts.env === undefined ? {} : { env: this.opts.env }), deadlineMs: 120_000 },
       handlers,
@@ -249,7 +294,7 @@ export class AcpSession implements AgentBackend {
     this.peer = peer;
 
     try {
-      await peer.request('initialize', {
+      const initialized = (await peer.request('initialize', {
         protocolVersion: 1,
         clientCapabilities: {
           // The agent may ask us to read or write files and run terminals; it does its own I/O today,
@@ -257,24 +302,30 @@ export class AcpSession implements AgentBackend {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
         },
-      });
+      })) as InitializeResult | null;
+      // The agent says what it can do; we do not assume it from the product's name.
+      const capabilities = acpCapabilities(initialized?.agentCapabilities);
 
       // Onlook's outside-agent server, when this launch runs one: canvas tools without a
-      // second copy of their schemas. Empty when it is off, which leaves the agent alone.
-      const mcpServers = onlookMcpServers();
-      const resumeId = storedAcpSession(this.cwd);
+      // second copy of their schemas. Empty when it is off, or when the agent cannot join an
+      // HTTP server, which leaves the agent alone.
+      const mcpServers = capabilities.canHttpMcp ? onlookMcpServers() : [];
+      const resumeId = capabilities.canResume ? storedAcpSession(this.cwd) : undefined;
       const start = acpSessionRequest(resumeId, this.cwd, mcpServers);
       let created: SessionNewResult;
+      let resumed = start.method === 'session/resume';
       try {
-        created = (await peer.request(start.method, start.params)) as SessionNewResult;
+        created = sessionAnswer(await peer.request(start.method, start.params), start.method);
       } catch (error) {
-        if (resumeId === undefined) throw error;
+        if (!resumed) throw error;
         logger.warn('opencode session/resume refused; starting fresh', {
           error: error instanceof Error ? error.message : String(error),
         });
-        created = (await peer.request('session/new', { cwd: this.cwd, mcpServers })) as SessionNewResult;
+        resumed = false;
+        created = sessionAnswer(await peer.request('session/new', { cwd: this.cwd, mcpServers }), 'session/new');
       }
-      this.sessionId = created.sessionId ?? resumeId;
+      this.sessionId = created.sessionId ?? (resumed ? resumeId : undefined);
+      if (this.sessionId === undefined) throw new Error('session/new answered no session id');
       const advertised = this.modelChoices(created);
       const current = created.configOptions?.find((option) => option.id === 'model')?.currentValue ?? created.models?.currentModelId;
       this.model = this.model ?? current;
@@ -307,9 +358,13 @@ export class AcpSession implements AgentBackend {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn('opencode acp did not connect', { error: message });
+      // A handshake that failed leaves a live child behind: it would outlive the session and
+      // hold the worktree. Closing before announcing keeps the announced state the real one.
+      peer.close();
       const missing = message.includes('could not start');
       this.log.push({ type: 'session.error', message, code: missing ? 'cli_missing' : 'unknown' });
       this.opts.onConnection({ status: missing ? 'cli_missing' : 'error', harness: 'opencode', detail: message });
+      this.publishState();
     }
   }
 
