@@ -17,7 +17,7 @@ describe('onlookMcpServers', () => {
 
   it('hands the agent the token URL with no header to carry it', () => {
     expect(onlookMcpServers(connection)).toEqual([
-      { name: 'onlook', url: connection.tokenUrl, headers: [] },
+      { name: 'onlook', type: 'http', url: connection.tokenUrl, headers: [] },
     ]);
   });
 });

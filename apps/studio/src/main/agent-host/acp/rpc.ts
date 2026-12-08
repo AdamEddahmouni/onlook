@@ -123,31 +123,49 @@ export class StdioRpc {
     this.write({ jsonrpc: '2.0', id, error: { code, message } });
   }
 
-  /** Ends the child the polite way first: ACP's own `session/cancel` runs before this at the session. */
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
+  /**
+   * Ends the child the polite way first: ACP's own `session/cancel` runs before this at the
+   * session. Resolves once the child is gone, so a quit cannot leave it holding the worktree.
+   */
+  async close(graceMs = 2_000): Promise<void> {
+    // `fail()` also marks it closed, so closed alone would skip killing a child it left alive.
+    if (this.closing) return;
     this.closing = true;
+    this.closed = true;
     for (const [, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(new RpcClosedError('the session closed'));
     }
     this.pending.clear();
+    if (this.exited) return;
+    // Attached before the signal: a listener added after a fast exit never fires.
+    const ended = new Promise<void>((resolve) => {
+      if (this.exited) resolve();
+      else this.child.once('exit', () => resolve());
+    });
     this.child.stdin?.end();
     // Windows has no graceful signal for a tree: the polite close is stdin's EOF, and the
     // tree ends only if that did not work. Elsewhere SIGTERM goes first, as before.
     if (isWindows()) {
       const kill = setTimeout(() => {
         if (!this.exited) signalGroup(this.child, 'SIGKILL', 'signal-child');
-      }, 2_000);
-      kill.unref();
-    } else {
-      this.child.kill('SIGTERM');
-      // A child that ignores SIGTERM would outlive the session and hold the worktree.
-      const kill = setTimeout(() => {
-        if (!this.exited) this.child.kill('SIGKILL');
-      }, 2_000);
-      kill.unref();
+      }, graceMs);
+      try {
+        await ended;
+      } finally {
+        clearTimeout(kill);
+      }
+      return;
+    }
+    this.child.kill('SIGTERM');
+    // A child that ignores SIGTERM would outlive the session and hold the worktree.
+    const kill = setTimeout(() => {
+      if (!this.exited) this.child.kill('SIGKILL');
+    }, graceMs);
+    try {
+      await ended;
+    } finally {
+      clearTimeout(kill);
     }
   }
 

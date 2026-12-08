@@ -360,7 +360,7 @@ export class AcpSession implements AgentBackend {
       logger.warn('opencode acp did not connect', { error: message });
       // A handshake that failed leaves a live child behind: it would outlive the session and
       // hold the worktree. Closing before announcing keeps the announced state the real one.
-      peer.close();
+      await peer.close(500);
       const missing = message.includes('could not start');
       this.log.push({ type: 'session.error', message, code: missing ? 'cli_missing' : 'unknown' });
       this.opts.onConnection({ status: missing ? 'cli_missing' : 'error', harness: 'opencode', detail: message });
@@ -814,7 +814,7 @@ export class AcpSession implements AgentBackend {
       if (tally !== undefined) this.opts.onTurnEnded?.({ ...tally, stopReason: 'interrupted' });
     }
     this.streaming = false;
-    this.peer?.close();
+    await this.peer?.close();
     this.publishState();
     this.opts.onEnded?.({ reason: 'interrupted', durationMs: 0, turnCount: this.log.turnCount });
   }

@@ -46,7 +46,7 @@ export async function probeAcpConnection(timeoutMs = 20_000): Promise<AgentConne
       detail: message,
     };
   } finally {
-    peer.close();
+    await peer.close();
   }
 }
 

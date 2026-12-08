@@ -4,6 +4,7 @@ import type { McpConnectionFile } from '../../mcp/server.js';
 /** ACP's HTTP MCP server: the client names it and the agent connects to it. */
 export interface AcpHttpMcpServer {
   name: string;
+  type: 'http';
   url: string;
   headers: { name: string; value: string }[];
 }
@@ -15,5 +16,5 @@ export interface AcpHttpMcpServer {
  */
 export function onlookMcpServers(connection: McpConnectionFile | undefined = mcpConnection()): AcpHttpMcpServer[] {
   if (connection === undefined) return [];
-  return [{ name: 'onlook', url: connection.tokenUrl, headers: [] }];
+  return [{ name: 'onlook', type: 'http', url: connection.tokenUrl, headers: [] }];
 }
