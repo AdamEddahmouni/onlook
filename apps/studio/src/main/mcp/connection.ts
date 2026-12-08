@@ -7,10 +7,6 @@ export function rememberMcpConnection(connection: McpConnectionFile): void {
   running = connection;
 }
 
-export function forgetMcpConnection(): void {
-  running = undefined;
-}
-
 export function mcpConnection(): McpConnectionFile | undefined {
   return running;
 }

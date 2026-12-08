@@ -40,7 +40,7 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-export class RpcClosedError extends Error {
+class RpcClosedError extends Error {
   constructor(message = 'the agent closed the connection') {
     super(message);
     this.name = 'RpcClosedError';

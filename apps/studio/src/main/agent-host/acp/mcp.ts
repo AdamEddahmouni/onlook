@@ -4,6 +4,7 @@ import type { McpConnectionFile } from '../../mcp/server.js';
 /** ACP's HTTP MCP server: the client names it and the agent connects to it. */
 export interface AcpHttpMcpServer {
   name: string;
+  /** OpenCode 2.4.5 ignores an HTTP entry without it: the server is never contacted. */
   type: 'http';
   url: string;
   headers: { name: string; value: string }[];

@@ -35,7 +35,7 @@ interface ConnectFooterProps {
 
 /** The CLIs this machine already has: nothing to install and nothing to sign in to. */
 export const CLI_AGENTS = ['opencode', 'freebuff'] as const;
-export type CliAgent = (typeof CLI_AGENTS)[number];
+type CliAgent = (typeof CLI_AGENTS)[number];
 
 export interface ConnectStepViewProps extends ConnectFooterProps {
   facts: ConnectFacts;
