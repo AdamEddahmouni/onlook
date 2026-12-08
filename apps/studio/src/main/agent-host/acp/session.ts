@@ -13,6 +13,7 @@ import type {
   TurnTokens,
   WelcomeProject,
 } from '@studio/events';
+import type { Env } from '../../env/shell-env.js';
 import { readProjectAttachment } from '../../images/store.js';
 import { log as makeLog } from '../../log/index.js';
 import type { AgentBackend, BackendState, ModelPick } from '../backend.js';
@@ -32,6 +33,8 @@ export interface AcpSessionOptions {
   readonly cwd: string;
   /** The `opencode` executable, resolved by the caller so this module does no PATH walking. */
   readonly bin: string;
+  /** The login-shell environment the executable was found in; absent means the inherited one. */
+  readonly env?: Env;
   readonly onEvent: (event: StudioEvent) => void;
   readonly onState: (state: BackendState) => void;
   readonly onConnection: (connection: AgentConnection) => void;
@@ -219,7 +222,13 @@ export class AcpSession implements AgentBackend {
       onStderr: (text) => logger.debug('opencode acp stderr', { text: text.slice(0, 500) }),
     };
 
-    const peer = new StdioRpc(this.opts.bin, ['acp', '--cwd', this.cwd], { cwd: this.cwd, deadlineMs: 120_000 }, handlers);
+    // `acp` takes no `--cwd`: the project is the child's working directory, nothing else.
+    const peer = new StdioRpc(
+      this.opts.bin,
+      ['acp'],
+      { cwd: this.cwd, ...(this.opts.env === undefined ? {} : { env: this.opts.env }), deadlineMs: 120_000 },
+      handlers,
+    );
     this.peer = peer;
 
     try {
@@ -643,9 +652,12 @@ export class AcpSession implements AgentBackend {
   respond(requestId: string, optionId: string): boolean {
     const pending = this.permissions.get(requestId);
     if (pending === undefined || this.peer === undefined) return false;
+    // The agent only understands an option it offered: refuse before consuming the request or
+    // answering, so a stale or made-up id leaves the question open instead of resolving it wrong.
+    const chosen = pending.options.find((option) => option.optionId === optionId);
+    if (chosen === undefined) return false;
     this.permissions.delete(requestId);
     this.peer.respond(pending.rpcId, { outcome: { outcome: 'selected', optionId } });
-    const chosen = pending.options.find((option) => option.optionId === optionId);
     this.log.unparkQuestion();
     this.log.push({
       type: 'permission.resolved',
