@@ -11,6 +11,7 @@ import type { OutsideAgentName } from '@studio/events';
 import { reportAgentAppActivity } from './agent-app-host.js';
 import { agentNameOfSession, appOf, kindOf, kindOfSession, sessionPolicy, telemetryKind, type ClientKind } from './clients.js';
 import { mcpPortFor, startMcpServer } from './server.js';
+import { rememberMcpConnection } from './connection.js';
 import { primerFor } from './primer.js';
 import { shownFingerprint } from './shown.js';
 import { publishStdioBridge } from './stdio.js';
@@ -66,6 +67,8 @@ export async function startOutsideAgentServer(): Promise<void> {
     },
   });
   if (running === undefined) return;
+  // The agent backends on the same launch may join this server; a later launch writes a new one.
+  rememberMcpConnection(running.connection);
   hearFollowChanges(revealProject);
   const bridgeSource = bridgeSources['./bridge.mjs'];
   if (bridgeSource === undefined) {

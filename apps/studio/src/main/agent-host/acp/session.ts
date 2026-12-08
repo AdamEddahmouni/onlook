@@ -21,6 +21,7 @@ import type { AgentBackend, BackendState, ModelPick } from '../backend.js';
 import { EventLog } from '../event-log.js';
 import type { TurnSummary } from '../event-log.js';
 import { buildPromptContent, formatArtifactAttachments, resolveAttachments, splitAttachments } from '../prompt-content.js';
+import { onlookMcpServers } from './mcp.js';
 import { StdioRpc, type RpcHandlers } from './rpc.js';
 
 const logger = makeLog('agent-host');
@@ -243,7 +244,9 @@ export class AcpSession implements AgentBackend {
         },
       });
 
-      const created = (await peer.request('session/new', { cwd: this.cwd, mcpServers: [] })) as SessionNewResult;
+      // Onlook's outside-agent server, when this launch runs one: canvas tools without a
+      // second copy of their schemas. Empty when it is off, which leaves the agent alone.
+      const created = (await peer.request('session/new', { cwd: this.cwd, mcpServers: onlookMcpServers() })) as SessionNewResult;
       this.sessionId = created.sessionId;
       const advertised = this.modelChoices(created);
       const current = created.configOptions?.find((option) => option.id === 'model')?.currentValue ?? created.models?.currentModelId;
