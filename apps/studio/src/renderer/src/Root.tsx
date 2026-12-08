@@ -14,7 +14,7 @@ import { useProjectCreateStore } from './create/projectCreate.js';
 import { applyCreateScreen, commitFirstScreen, screenForCreate, type Screen } from './activation/advance.js';
 import { primeAppInfo } from './app/store.js';
 import { capable } from './capabilities.js';
-import { primeFlags, useFlag } from './flags/store.js';
+import { primeFlags } from './flags/store.js';
 import { heldProjectPath, parkedAssignment } from './heldProject.js';
 import { ParkedTab } from './ParkedScreen.js';
 import { BIRTH_PURPOSE, BIRTH_REQUIRES_SESSION, TAB_ID } from './tabIdentity.js';
@@ -56,7 +56,7 @@ import { primeGithub, watchGithub } from './github-import/store.js';
 import { chooseHelp } from './rail/helpMenuRows.js';
 import { studio } from './bridge.js';
 import { AgentAppsDialogHost } from './agent/AgentAppsDialogHost.js';
-import { openAgentSetup } from './agent/agentApps.js';
+import { openAgentSetup, useAgentSetupOn } from './agent/agentApps.js';
 import { useShortcut } from './shortcuts/index.js';
 
 /* Module scope: the session is the tab's, not a component's, and every screen below opens projects through it. */
@@ -66,7 +66,7 @@ const AccessBoundary = capable('account') ? lazy(() => import('./cloud/AccessBou
 
 export function Root(): React.JSX.Element {
   useTabNotices();
-  const isAgentSetupOn = useFlag('outsideAgentSetup');
+  const isAgentSetupOn = useAgentSetupOn();
   const agentAppCompletion = useRef<Promise<void>>(Promise.resolve());
   useShortcut('ui.nav-back', () => studio().navBack());
   useShortcut('ui.nav-forward', () => studio().navForward());

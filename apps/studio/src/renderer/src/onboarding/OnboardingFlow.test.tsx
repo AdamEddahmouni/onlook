@@ -100,9 +100,9 @@ test('after "Ask your agent" was shown, signing in to a subscription still leads
   let drafts = 0;
   let ready = 0;
   const row = { id: 'antigravity' as const, isInstalled: true, entry: 'current' as const };
-  installBridge({ telemetryEvent: () => {}, agentAppsList: async () => ({ rows: [row], connectionFile: 'mcp.json' }) });
-  useAgentAppsStore.setState({ rows: [row] });
-  seedFlags({ outsideAgentSetup: true });
+  installBridge({ telemetryEvent: () => {}, agentAppsList: async () => ({ rows: [row], connectionFile: 'mcp.json' }), agentAppsCheck: async () => 'signed-in' });
+  useAgentAppsStore.setState({ rows: [row], signIns: { antigravity: 'signed-in' } });
+  seedFlags({ outsideAgentSetup: true, cloudMcp: true });
   const view = await renderFirstProject(() => { drafts++; }, () => { ready++; });
   expect(view.querySelector('[data-testid="onboarding-try-it"]')).not.toBeNull();
   expect(ready).toBe(1);
@@ -111,5 +111,5 @@ test('after "Ask your agent" was shown, signing in to a subscription still leads
   expect(view.querySelector('[data-testid="onboarding-try-it"]')).toBeNull();
   await act(async () => { view.querySelector<HTMLButtonElement>('[data-testid="onboarding-import-blank"]')?.click(); });
   expect(drafts).toBe(1);
-  await act(async () => { useAgentSetupStore.setState({ claude: signedOut }); useAgentAppsStore.setState({ rows: [] }); });
+  await act(async () => { useAgentSetupStore.setState({ claude: signedOut }); useAgentAppsStore.setState({ rows: [], signIns: {} }); });
 });

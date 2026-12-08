@@ -10,7 +10,8 @@ import {
   connectAgentApp,
   removeAgentApp,
   reportSetupStep,
-  subscribeToAgentAppActivity,
+  signInAgentApp,
+  subscribeToAgentApps,
   useAgentAppsStore,
   type AgentAppAction,
   type AgentAppStatus,
@@ -43,10 +44,10 @@ const STATUS: Record<AgentAppStatus, StringKey> = {
   installed: 'onboarding.agentApps.status.installed',
   connected: 'onboarding.tile.connected',
   working: 'onboarding.agentApps.status.working',
-  restart: 'onboarding.agentApps.status.restart',
+  'signed-out': 'onboarding.agentApps.status.signedOut',
+  'signing-in': 'onboarding.tile.signingIn',
   stale: 'onboarding.tile.outdated',
   'not-installed': 'settings.readiness.not-installed',
-  'needs-node': 'onboarding.agentApps.status.needsNode',
   failed: 'onboarding.agentApps.status.failed',
   taken: 'onboarding.agentApps.status.taken',
 };
@@ -57,6 +58,7 @@ const ACTION: Record<AgentAppAction, { label: StringKey; variant: 'primary' | 's
   reconnect: { label: 'onboarding.agentApps.reconnect', variant: 'primary' },
   retry: { label: 'onboarding.action.retry', variant: 'primary' },
   replace: { label: 'onboarding.agentApps.replace', variant: 'secondary' },
+  'sign-in': { label: 'onboarding.action.signIn', variant: 'primary' },
 };
 
 export function statusText(status: AgentAppStatus): string {
@@ -79,6 +81,9 @@ export function runAgentAppAction(view: AgentAppView): void {
       return;
     case 'remove':
       void removeAgentApp(view.id);
+      return;
+    case 'sign-in':
+      void signInAgentApp(view.id);
       return;
     case undefined:
       return;
@@ -103,11 +108,11 @@ export function AgentAppsDialogHost(): React.JSX.Element | null {
   const failures = useAgentAppsStore((state) => state.failures);
   const reached = useAgentAppsStore((state) => state.reached);
   const arrived = useAgentAppsStore((state) => state.arrived);
-  const connectedHere = useAgentAppsStore((state) => state.connectedHere);
+  const signIns = useAgentAppsStore((state) => state.signIns);
   const connectionFile = useAgentAppsStore((state) => state.connectionFile);
-  useEffect(() => subscribeToAgentAppActivity(), []);
+  useEffect(() => subscribeToAgentApps(), []);
   if (openFrom === null) return null;
-  const views = rows.map((row) => agentAppView(row, { busy, failures, reached, arrived, connectedHere }));
+  const views = rows.map((row) => agentAppView(row, { busy, failures, signIns, reached, arrived }));
   const rowProps: AgentAppRowProps[] = views.map((view) => ({
     id: view.id,
     name: agentAppName(view.id),

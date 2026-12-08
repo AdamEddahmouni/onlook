@@ -21,7 +21,7 @@ import { capable } from '../capabilities.js';
 import { BlockedWindowBarContext } from '../topbar/slots.js';
 import { createOnboardingWalk } from './walk.js';
 import { TryItAside, TryItStep } from './TryItStep.js';
-import { refreshAgentApps, showsAskYourAgent, useAgentAppsStore } from '../agent/agentApps.js';
+import { refreshAgentApps, showsAskYourAgent, useAgentAppsStore, useAgentSetupOn } from '../agent/agentApps.js';
 import { isConnected } from '../agents/mapping.js';
 import { HARNESSES } from '@studio/onboarding-ui';
 
@@ -59,7 +59,7 @@ export function OnboardingFlow({ onComplete, onCreateBlank, aside, startAt, resu
   useEffect(() => {
     void refreshMachineChecks();
   }, [isMachineCheckOn]);
-  const isAgentSetupOn = useFlag('outsideAgentSetup');
+  const isAgentSetupOn = useAgentSetupOn();
   useEffect(() => {
     if (isAgentSetupOn) void refreshAgentApps();
   }, [isAgentSetupOn]);

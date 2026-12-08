@@ -15,8 +15,7 @@ import { claudeTileState, codexTileState } from '../agents/mapping.js';
 import { SetupDialogHost, setupStrings } from './SetupDialogHost.js';
 import { useAgentSetupStore, type AgentSetupState } from './store.js';
 import { useSettingsStore } from '../settings/store.js';
-import { useFlag } from '../flags/store.js';
-import { hasAgentApp, openAgentSetup, refreshAgentApps, setUpAgentApps, useAgentAppsStore } from '../agent/agentApps.js';
+import { hasAgentApp, openAgentSetup, refreshAgentApps, setUpAgentApps, useAgentAppsStore, useAgentSetupOn } from '../agent/agentApps.js';
 import { CheckIcon } from '../icons/glyphs.js';
 import { agentAppGlyph } from '../agent/AgentAppsDialogHost.js';
 import type { AgentAppId } from '@studio/events';
@@ -132,14 +131,15 @@ export function ConnectStep({ entryPoint, onContinue, hasBack, onBack, onSkip, a
     if (first === undefined && firstConnected !== undefined) setFirst(firstConnected);
   }, [first, firstConnected]);
   const preferred = savedPreferred !== undefined && connected.includes(savedPreferred) ? savedPreferred : first !== undefined && connected.includes(first) ? first : firstConnected;
-  const isAgentSetupOn = useFlag('outsideAgentSetup');
+  const isAgentSetupOn = useAgentSetupOn();
   const appRows = useAgentAppsStore((s) => s.rows);
+  const signIns = useAgentAppsStore((s) => s.signIns);
   const arrived = useAgentAppsStore((s) => s.arrived);
   const hasApp = useAgentAppsStore((s) => hasAgentApp(s));
   useEffect(() => {
     if (isAgentSetupOn) void refreshAgentApps();
   }, [isAgentSetupOn]);
-  const apps = setUpAgentApps(appRows);
+  const apps = setUpAgentApps({ rows: appRows, signIns });
   const agentApps = isAgentSetupOn
     ? {
         marks: MARK_GROUPS.map((group) => {

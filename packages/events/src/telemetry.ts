@@ -520,7 +520,7 @@ export const OUTSIDE_AGENT_CLIENT_KINDS = ['claude-code', 'codex', 'claude-deskt
 export type OutsideAgentClientKind = (typeof OUTSIDE_AGENT_CLIENT_KINDS)[number];
 
 /** `connected` is Onlook seeing the chosen app connect while setup is open; `prompt_copied` hands setup to the person's own agent (ONL-3472). */
-export const OUTSIDE_AGENT_SETUP_STEPS = ['opened', 'client_chosen', 'config_written', 'config_failed', 'prompt_copied', 'connected', 'closed'] as const;
+export const OUTSIDE_AGENT_SETUP_STEPS = ['opened', 'client_chosen', 'config_written', 'config_failed', 'prompt_copied', 'connected', 'sign_in_started', 'sign_in_failed', 'removed', 'remove_failed', 'closed'] as const;
 export type OutsideAgentSetupStep = (typeof OUTSIDE_AGENT_SETUP_STEPS)[number];
 
 export const OUTSIDE_AGENT_SETUP_ENTRY_POINTS = ['onboarding', 'projects', 'settings'] as const;

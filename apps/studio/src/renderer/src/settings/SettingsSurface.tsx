@@ -12,7 +12,7 @@ import { readinessByHarness } from './readiness.js';
 import { SettingsSections } from './SettingsPane.js';
 import type { AgentAppsRowsProps, ResetTipsRowProps } from './rows.js';
 import { t } from '@studio/i18n';
-import { agentAppView, openAgentSetup, refreshAgentApps, useAgentAppsStore } from '../agent/agentApps.js';
+import { agentAppView, openAgentSetup, refreshAgentApps, useAgentAppsStore, useAgentSetupOn } from '../agent/agentApps.js';
 import { actionLabel, agentAppName, runAgentAppAction, statusText } from '../agent/AgentAppsDialogHost.js';
 import { useSettingsStore } from './store.js';
 import { ExperimentalPane, SettingsNavigation, type SettingsPaneId } from './ExperimentalPane.js';
@@ -81,7 +81,7 @@ export function SettingsSurface(): React.JSX.Element {
   }, []);
   const close = useCallback((): void => setOpen(null), []);
 
-  const isAgentSetupOn = useFlag('outsideAgentSetup');
+  const isAgentSetupOn = useAgentSetupOn();
   const agentApps = useAgentAppsSettings(isAgentSetupOn);
 
   const models = {
@@ -132,12 +132,12 @@ function useAgentAppsSettings(isOn: boolean): AgentAppsRowsProps | undefined {
   const failures = useAgentAppsStore((state) => state.failures);
   const reached = useAgentAppsStore((state) => state.reached);
   const arrived = useAgentAppsStore((state) => state.arrived);
-  const connectedHere = useAgentAppsStore((state) => state.connectedHere);
+  const signIns = useAgentAppsStore((state) => state.signIns);
   useEffect(() => {
     if (isOn) void refreshAgentApps();
   }, [isOn]);
   if (!isOn) return undefined;
-  const shown = rows.filter((row) => row.entry !== 'none' || failures[row.id] !== undefined).map((row) => agentAppView(row, { busy, failures, reached, arrived, connectedHere }));
+  const shown = rows.filter((row) => row.entry !== 'none' || failures[row.id] !== undefined).map((row) => agentAppView(row, { busy, failures, signIns, reached, arrived }));
   return {
     rows: shown.map((view) => ({
       id: view.id,
