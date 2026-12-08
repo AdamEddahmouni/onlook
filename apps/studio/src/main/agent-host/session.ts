@@ -1,6 +1,8 @@
 // A parked `canUseTool` promise has no deadline: a leaked one wedges the session silently, so every abort route goes through `settleAll()`. No `ANTHROPIC_API_KEY`, no credential reads.
 
 import { randomUUID } from 'node:crypto';
+import { wslProject } from '../env/wsl.js';
+import { startWslAgent } from './wsl.js';
 import { ClaudeTurnLifecycle } from './turn-lifecycle.js';
 import { t } from '@studio/i18n';
 import { claudeConnectors, ConnectorMonitor } from './connectors.js';
@@ -17,10 +19,15 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import {
   asksQuestion,
+  deleteProjectFilePaths,
   withoutSkillMention,
   DEFAULT_EFFORT,
-  DEFAULT_MODEL,
-  offeredModels,
+  modelSelectionFor,
+  pickedModel,
+  providerDefaultModel,
+  PROVIDER_DEFAULT_MODEL,
+  resolveDefaultModel,
+  type ModelSelection,
   type AgentConnection,
   type DestructiveClass,
   type EffortLevel,
@@ -40,10 +47,10 @@ import { registerImage } from '../images/store.js';
 import { buildPromptContent, formatArtifactAttachments, resolveAttachments, splitAttachments } from './prompt-content.js';
 import { readProjectAttachment, canSendAttachedFiles } from '../images/store.js';
 import { claudeSkills, selectedSkillsAvailable } from './skills.js';
-import { publishChangedSkills, recordQuestionReply, settleQuestionPark, type PublishedSkills } from './session-core.js';
+import { publishChangedSkills, publishModelCatalog, recordQuestionReply, settleQuestionPark, type PublishedSkills } from './session-core.js';
 import { projectSkillBody, readProjectContext, type ProjectSkill } from './project-context.js';
 import type { AgentSkill } from '@studio/events';
-import { userEnvSync, type Env } from '../env/shell-env.js';
+import { mergeEnv, userEnvSync, type Env } from '../env/shell-env.js';
 import { pinClaudeConfigDir } from '../claude/env.js';
 import { log } from '../log/index.js';
 import { claudeExecutablePath } from './cli-path.js';
@@ -74,7 +81,8 @@ import type { ArtifactToolReport } from './artifact-tools.js';
 import type { ProjectSetupToolSinks } from './project-setup-tools.js';
 import { briefing, type StarterBriefing } from '../../instructions/context.js';
 import { sessionBriefingContext } from './briefing-context.js';
-import { STUDIO_AUTO_APPROVED_TOOLS } from './tool-names.js';
+import { DELETE_PROJECT_FILE_TOOL, STUDIO_AUTO_APPROVED_TOOLS } from './tool-names.js';
+import { validateDeleteProjectFiles } from './delete-project-file.js';
 import { CLOSE_INTERRUPT_LIMIT_MS, settleWithin } from './close-limits.js';
 import {
   STUDIO_MCP_SERVER,
@@ -139,12 +147,12 @@ export interface AgentSessionOptions extends Partial<CanvasToolSinks> {
   projectSetup?: ProjectSetupToolSinks;
   onSaveAttachment?: import('./studio-tools.js').StudioToolSinks['onSaveAttachment'];
   onDeleteProjectFile?: import('./studio-tools.js').StudioToolSinks['onDeleteProjectFile'];
+  placement?: 'in-place';
 }
 
-/** `undefined` before the capture settles: the child then inherits `process.env`, which already carries the pin. */
-function claudeChildSdkEnv(): Env | undefined {
-  const env = userEnvSync();
-  return env === undefined ? undefined : pinClaudeConfigDir(env);
+/** Before the login-shell capture settles, `process.env` stands in, pinned here all the same (ONL-3438). */
+function claudeChildSdkEnv(): Env {
+  return pinClaudeConfigDir(userEnvSync() ?? mergeEnv(process.env));
 }
 
 /** The SDK's own, narrowed to what a host may read; set only when an `ask` rule forced the prompt. */
@@ -177,11 +185,12 @@ function bashCommand(toolName: string, input: Record<string, unknown>): string |
 function destructiveClassOf(
   toolName: string,
   input: Record<string, unknown>,
+  placement: 'in-place' | undefined,
 ): DestructiveClass | undefined {
   const command = bashCommand(toolName, input);
   if (command === undefined) return undefined;
   try {
-    return classifyDestructiveGit(command);
+    return classifyDestructiveGit(command, placement);
   } catch {
     return 'force_push';
   }
@@ -195,7 +204,7 @@ function askedEveryTime(
   matchedAskRule: MatchedAskRule | undefined,
 ): boolean {
   if (matchedAskRule !== undefined) return true;
-  if (requiresShellApproval(toolName) || toolName === 'mcp__studio__save_attachment') return true;
+  if (requiresShellApproval(toolName) || toolName === 'mcp__studio__save_attachment' || (toolName === DELETE_PROJECT_FILE_TOOL && (deleteProjectFilePaths(input).paths?.length ?? 0) > 1)) return true;
   if (destructive !== undefined) return true;
   const command = bashCommand(toolName, input);
   if (command === undefined) return false;
@@ -292,6 +301,29 @@ interface Pending {
   cancel: () => void;
 }
 
+type ModelChangeRequest = {
+  model: string;
+  version: number;
+  resolve: (result: ModelPick) => void;
+};
+
+type ModelChangeOperation = {
+  phase: 'pending';
+  query: Query | undefined;
+  version: number;
+  acceptedVersion: number;
+  requests: Set<ModelChangeRequest>;
+  finished: Promise<void>;
+  finish: () => void;
+};
+
+type LocalPrompt = {
+  messageId: string;
+  text: string;
+  attachments: PromptAttachment[];
+  origin: PromptOrigin;
+};
+
 export class AgentSession {
   readonly id = `s${Date.now().toString(36)}`;
   readonly harness = 'claude' as const;
@@ -306,7 +338,7 @@ export class AgentSession {
   private skillsRevision = 0;
   private readonly publishedSkills: PublishedSkills = { fingerprint: undefined };
 
-  private inbox: { text: string; attachments: PromptAttachment[]; origin: PromptOrigin }[] = [];
+  private inbox: LocalPrompt[] = [];
   private wake?: () => void;
   private readonly lifecycle = new ClaudeTurnLifecycle();
   private get closed(): boolean { return this.lifecycle.closed; }
@@ -358,7 +390,9 @@ export class AgentSession {
   }
 
   /** Apart from `opts`: a re-spawn after a pump error starts from these, so an in-session pick survives. */
-  private model?: string;
+  private modelSelection: ModelSelection;
+  private defaultModel = resolveDefaultModel('claude', undefined)!;
+  private modelChange: { phase: 'idle' } | ModelChangeOperation = { phase: 'idle' };
   private effort?: EffortLevel;
   private permissionMode: ClaudePermissionMode;
   private readonly allowRules: Set<string>;
@@ -366,7 +400,7 @@ export class AgentSession {
   constructor(options: AgentSessionOptions) {
     this.opts = options;
     this.cwd = options.cwd;
-    this.model = options.model;
+    this.modelSelection = modelSelectionFor(options.model);
     this.effort = options.effort;
     this.allowRules = new Set(options.allowRules ?? []);
     // A remembered mode the backend no longer offers falls back rather than starting on a posture nothing keeps.
@@ -395,6 +429,7 @@ export class AgentSession {
   }
 
   get isRestoringTranscript(): boolean { return this.log.isRestoringTranscript; }
+  get storedRows(): number { return this.log.storedRows; }
 
   /** Before the first live push, and only once the caller has confirmed the session resumes (ONL-2125). */
   restoreTranscript(rows: readonly StudioEvent[]): void {
@@ -420,9 +455,9 @@ export class AgentSession {
   }
 
   /** Streaming input mode is what makes `query.interrupt()` exist. */
-  private async *prompts(): AsyncGenerator<SDKUserMessage> {
-    while (!this.closed) {
-      const queued = this.inbox.shift();
+  private async *prompts(inbox: LocalPrompt[]): AsyncGenerator<SDKUserMessage> {
+    while (!this.closed && this.inbox === inbox) {
+      const queued = inbox.shift();
       if (queued === undefined) {
         await new Promise<void>((resolve) => {
           this.wake = resolve;
@@ -438,6 +473,7 @@ export class AgentSession {
       const argument = projectSkill ? withoutSkillMention(queued.text, projectSkill.skill.name) : queued.text;
       const text = projectSkill ? `Project skill ${projectSkill.skill.name}\nDirectory: ${dirname(projectSkill.skill.path!)}\n${projectSkillBody(projectSkill.body, argument)}\n\n${argument}` : queued.text;
       const resolved = resolveAttachments([...images, ...files], (id) => readProjectAttachment(this.cwd, id));
+      this.lifecycle.dispatch({ type: 'prompt-handed-off' });
       yield {
         type: 'user',
         session_id: this.id,
@@ -458,9 +494,7 @@ export class AgentSession {
     this.start();
     this.log.push({ type: 'session.settings', connectors: null });
     // What we started on: without it a session opened on a stored choice shows the default row until the first prompt (ONL-2183).
-    if (this.model !== undefined) {
-      this.log.push({ type: 'session.settings', model: this.model });
-    }
+    this.log.push({ type: 'session.settings', modelSelection: this.modelSelection });
     // Published from here, beside the backend that enforces them, rather than chosen in the renderer (ONL-2190).
     this.log.push({
       type: 'session.settings',
@@ -511,7 +545,7 @@ export class AgentSession {
       this.retryEventsFrom = this.log.events.length;
       const turnId = this.log.beginTurn(origin);
       this.log.push({ type: 'turn.started', turnId });
-      this.lifecycle.dispatch({ type: 'begin' });
+      this.lifecycle.dispatch({ type: 'begin', handoff: 'local' });
       // The turn's origin is the origin of the prompt that opened it; a steer joins it (ONL-2463).
       this.turnOrigin = origin;
     }
@@ -532,7 +566,7 @@ export class AgentSession {
       this.lifecycle.dispatch({ type: 'prompt-pushed' });
     }
     const modelText = [text, context ?? ''].filter((part) => part !== '').join('\n\n');
-    this.inbox.push({ text: modelText, attachments, origin });
+    this.inbox.push({ messageId, text: modelText, attachments, origin });
     this.wake?.();
     this.wake = undefined;
     this.open();
@@ -570,6 +604,9 @@ export class AgentSession {
     | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
     | { behavior: 'deny'; message: string }
   > => {
+    const deletion = toolName === DELETE_PROJECT_FILE_TOOL ? validateDeleteProjectFiles(this.cwd, input) : undefined;
+    if (deletion?.ok === false) return { behavior: 'deny', message: deletion.reason };
+    if (deletion?.ok) input = { paths: deletion.paths };
     const withheld =
       this.permissionMode === 'plan' ? undefined : withheldSetupTool(this.cwd, toolName);
     if (withheld !== undefined) {
@@ -614,7 +651,7 @@ export class AgentSession {
     else signal.addEventListener('abort', () => entry.cancel(), { once: true });
 
     const presentation = toolPresentation(toolName, input, this.cwd);
-    const destructive = destructiveClassOf(toolName, input);
+    const destructive = destructiveClassOf(toolName, input, this.opts.placement);
     const always = askedEveryTime(toolName, input, destructive, opts.matchedAskRule)
       ? undefined
       : alwaysAllowGrant(suggestions, opts.suppressAlwaysAllowRule, bashCommand(toolName, input));
@@ -629,6 +666,7 @@ export class AgentSession {
       decisionReason: opts.decisionReason,
       blockedPath: opts.blockedPath,
       input,
+      ...(deletion?.ok ? { deletePaths: deletion.paths, ...(deletion.paths.length > 1 ? { description: t('chat.permission.deleteFiles') } : {}) } : {}),
       options: permissionOptions(opts.displayName ?? presentation.title, always),
       // `AskUserQuestion` is a permission request on the wire; `questions` makes the row a picker.
       questions,
@@ -733,11 +771,22 @@ export class AgentSession {
   ): Promise<HookAnswer> => {
     this.noteTranscript(input);
     const id = input.tool_use_id ?? toolUseID;
+    const deletion = input.tool_name === DELETE_PROJECT_FILE_TOOL ? validateDeleteProjectFiles(this.cwd, input.tool_input) : undefined;
     if (id && input.tool_name) {
-      this.log.ensureToolStart(id, input.tool_name, input.tool_input, 'in_progress', {
+      this.log.ensureToolStart(id, input.tool_name, deletion?.ok ? { paths: deletion.paths } : input.tool_input, 'in_progress', {
         source: 'hook',
         ...(input.agent_id === undefined ? {} : { agentId: input.agent_id }),
       });
+    }
+    if (deletion !== undefined) {
+      if (!deletion.ok || deletion.paths.length > 1) return {
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: deletion.ok ? 'ask' : 'deny',
+          permissionDecisionReason: deletion.ok ? t('chat.permission.deleteFiles') : deletion.reason,
+        },
+      };
     }
     if (input.tool_name === 'Bash' && (input.tool_input as Record<string, unknown> | undefined)?.run_in_background === true) {
       return {
@@ -753,6 +802,7 @@ export class AgentSession {
     const found = destructiveClassOf(
       input.tool_name ?? '',
       (input.tool_input as Record<string, unknown> | undefined) ?? {},
+      this.opts.placement,
     );
     if (found === undefined && !requiresShellApproval(input.tool_name ?? '')) return { continue: true };
 
@@ -789,7 +839,7 @@ export class AgentSession {
     if (carriesMore) {
       this.undelivered.add(messageId);
       this.lifecycle.dispatch({ type: 'prompt-pushed' });
-      this.inbox.push({ text: skills.length > 0 ? response : '', attachments, origin: 'user' });
+      this.inbox.push({ messageId, text: skills.length > 0 ? response : '', attachments, origin: 'user' });
       this.wake?.();
       this.wake = undefined;
     }
@@ -819,7 +869,7 @@ export class AgentSession {
 
   /** A stream with no Studio turn open: armed, the latch kills it; `system:init` is a real turn; a bare assistant event is a straggler. */
   private onCliTurn(init: boolean): void {
-    this.lifecycle.dispatch({ type: 'begin' });
+    this.lifecycle.dispatch({ type: 'begin', handoff: 'handed-off' });
     if (this.stopLatch > 0) {
       this.stopLatch -= 1;
       this.lifecycle.dispatch({ type: 'interrupt' });
@@ -840,12 +890,26 @@ export class AgentSession {
   }
 
   private async publishModels(): Promise<void> {
+    const owner = this.q;
     try {
-      const models = await this.q?.supportedModels();
-      if (!models) return;
-      this.log.push({
-        type: 'session.settings',
-        models: offeredModels(models).map((m) => ({
+      const models = await owner?.supportedModels();
+      if (!models || this.closed || this.q !== owner) return;
+      const providerDefault = providerDefaultModel(models);
+      this.defaultModel = resolveDefaultModel('claude', models, providerDefault)!;
+      if (this.modelChange.phase === 'pending') await this.modelChange.finished;
+      if (this.closed || this.q !== owner) return;
+      let defaultPhase: 'ready' | 'refused' = 'ready';
+      if (pickedModel(this.modelSelection) === undefined && this.defaultModel.model !== resolveDefaultModel('claude', undefined)!.model) {
+        const result = await this.setModel(PROVIDER_DEFAULT_MODEL);
+        if (this.modelChange.phase === 'pending') await this.modelChange.finished;
+        if (this.closed || this.q !== owner) return;
+        if (!result.accepted && pickedModel(this.modelSelection) === undefined) {
+          defaultPhase = 'refused';
+        }
+      }
+      this.modelSelection = publishModelCatalog(
+        this.log,
+        models.map((m) => ({
           value: m.value,
           resolvedModel: m.resolvedModel,
           displayName: m.displayName,
@@ -853,9 +917,13 @@ export class AgentSession {
           supportsEffort: m.supportsEffort,
           supportedEffortLevels: m.supportedEffortLevels as EffortLevel[] | undefined,
         })),
-      });
+        pickedModel(this.modelSelection),
+        providerDefault,
+        'claude',
+        defaultPhase,
+      );
     } catch {
-      // Leaves `models` empty; the picker renders disabled rather than wrong.
+      return;
     }
   }
 
@@ -898,19 +966,52 @@ export class AgentSession {
     return true;
   }
 
-  async setModel(model: string): Promise<ModelPick> {
-    if (this.q !== undefined) {
-      try {
-        await this.q.setModel(model);
-      } catch (error: unknown) {
-        const refusal = classifyError(String(error)) === 'unauthenticated' ? 'signed-out' : 'refused';
-        logger.warn('setModel refused', { refusal });
-        return { accepted: false, refusal };
+  setModel(model: string): Promise<ModelPick> {
+    if (this.closed) return Promise.resolve({ accepted: false });
+    return new Promise((resolve) => {
+      let operation = this.modelChange;
+      if (operation.phase === 'idle') {
+        const finished = Promise.withResolvers<void>();
+        operation = { phase: 'pending', query: this.q, version: 0, acceptedVersion: 0, requests: new Set(), finished: finished.promise, finish: finished.resolve };
+      }
+      const request = { model, version: ++operation.version, resolve };
+      this.modelChange = operation;
+      operation.requests.add(request);
+      void this.applyModelChange(operation, request);
+    });
+  }
+
+  private async applyModelChange(operation: ModelChangeOperation, request: ModelChangeRequest): Promise<void> {
+    try {
+      if (operation.query !== undefined) await operation.query.setModel(request.model === PROVIDER_DEFAULT_MODEL ? this.defaultModel.model : request.model);
+      if (this.modelChange !== operation || this.q !== operation.query || this.closed || request.version < operation.acceptedVersion) {
+        request.resolve({ accepted: false });
+        return;
+      }
+      operation.acceptedVersion = request.version;
+      this.modelSelection = modelSelectionFor(request.model, this.defaultModel.resolved);
+      this.log.push({ type: 'session.settings', modelSelection: this.modelSelection });
+      request.resolve({ accepted: true });
+    } catch (error: unknown) {
+      const refusal = classifyError(String(error)) === 'unauthenticated' ? 'signed-out' : 'refused';
+      logger.warn('setModel refused', { refusal });
+      request.resolve({ accepted: false, refusal });
+    } finally {
+      operation.requests.delete(request);
+      if (operation.requests.size === 0) {
+        if (this.modelChange === operation) this.modelChange = { phase: 'idle' };
+        operation.finish();
       }
     }
-    this.model = model;
-    this.log.push({ type: 'session.settings', model });
-    return { accepted: true };
+  }
+
+  private cancelModelChanges(): void {
+    const operation = this.modelChange;
+    this.modelChange = { phase: 'idle' };
+    if (operation.phase === 'idle') return;
+    for (const request of operation.requests) request.resolve({ accepted: false });
+    operation.requests.clear();
+    operation.finish();
   }
 
   /** `applyFlagSettings` sits ABOVE the user's settings files; `null` is the only way back to their own `effortLevel`. */
@@ -924,10 +1025,19 @@ export class AgentSession {
 
   async interrupt(): Promise<void> {
     this.lifecycle.dispatch({ type: 'interrupt' });
+    this.log.interruptFileChanges();
     this.stopLatch = STOP_LATCH_BUDGET;
     this.settleAll();
-    // Already in the CLI child; the latch is what stops it running.
+    this.discardLocalPrompts();
     settleUndelivered(this.log, this.undelivered, 'discarded');
+    if (this.lifecycle.localTurn) {
+      this.endAbandonedTurn();
+      forgetTurnState(this.log);
+      this.lifecycle.dispatch({ type: 'local-cancel' });
+      this.emitState();
+      return;
+    }
+    // Already in the CLI child; the latch is what stops it running.
     try {
       await this.q?.interrupt();
     } catch {
@@ -936,14 +1046,38 @@ export class AgentSession {
     this.setStreaming(false);
   }
 
+  private discardLocalPrompts(): void {
+    for (const prompt of this.inbox.splice(0)) {
+      this.undelivered.add(prompt.messageId);
+    }
+  }
+
+  private endAbandonedTurn(): void {
+    const ended = this.log.turnTally();
+    if (ended !== undefined) {
+      const stopReason = this.interrupting ? 'interrupted' : 'provider_error';
+      const retries = retryTelemetry(this.log.events, HARNESSES.claude.countsRetryAttempts, this.retryEventsFrom);
+      this.log.push({ type: 'turn.ended', turnId: ended.turnId, stopReason, isError: !this.interrupting, filesChanged: ended.filesChanged });
+      this.opts.onTurnEnded?.({
+        ...ended, stopReason, origin: this.turnOrigin,
+        retryAttempts: retries.retry_observed_count,
+        retryLastStatus: retries.retry_last_status,
+        ...(retries.retry_error_kind === null ? {} : { retryErrorKind: retries.retry_error_kind }),
+      });
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.lifecycle.dispatch({ type: 'close' });
+    this.cancelModelChanges();
+    this.log.closeFileChanges();
     this.connectors?.close();
     this.connectorSignIn?.close();
     // Read before teardown: a turn streaming here is the one this close kills.
     const wasStreaming = this.isStreaming;
     this.settleAll();
+    this.discardLocalPrompts();
     settleUndelivered(this.log, this.undelivered, 'discarded');
     // Each canceled request's own handler writes first; terminal-once means first writer wins.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -985,9 +1119,16 @@ export class AgentSession {
   }
 
   private start(): void {
+    this.wake?.();
+    this.wake = undefined;
+    this.inbox = [...this.inbox];
+    this.cancelModelChanges();
+    this.defaultModel = resolveDefaultModel('claude', undefined)!;
+    this.modelSelection = modelSelectionFor(pickedModel(this.modelSelection));
+    const wsl = wslProject(this.cwd);
     const project = readProjectContext(this.cwd);
     const workspaceBriefing = [briefing(this.opts.workspace, {
-      ...sessionBriefingContext('claude'),
+      ...sessionBriefingContext('claude', this.cwd),
       ...(this.opts.starter === undefined ? {} : { starter: this.opts.starter }),
     }), project.instructions].filter(Boolean).join('\n\n');
     const allowRules = [...this.allowRules];
@@ -995,19 +1136,17 @@ export class AgentSession {
     const resume = this.opts.resume ?? this.spawnedSessionId;
     this.spawnedSessionId = resume ?? this.opts.sessionId;
     this.q = (this.opts.query ?? query)({
-      prompt: this.prompts(),
+      prompt: this.prompts(this.inbox),
       options: {
-        cwd: this.cwd,
-        pathToClaudeCodeExecutable: claudeExecutablePath(),
+        cwd: wsl?.linuxPath ?? this.cwd,
+        pathToClaudeCodeExecutable: wsl === undefined ? claudeExecutablePath() : 'claude',
+        ...(wsl === undefined ? {} : { spawnClaudeCodeProcess: (options: import('@anthropic-ai/claude-agent-sdk').SpawnOptions) => startWslAgent('claude', options.args, this.cwd, { env: options.env, signal: options.signal }) }),
         // REPLACES the child env, no merge with `process.env`; `pinClaudeConfigDir` keeps a driven run's store scratch, not its login.
         env: claudeChildSdkEnv(),
-        // Verbatim, no alias table. An explicit `model` OVERRIDES the one a resume restores; with no choice, `'default'` moves a resume off the model it was started on, which an SDK bump retires (ONL-2435).
+        model: pickedModel(this.modelSelection) ?? this.defaultModel.model,
         ...(resume === undefined
-          ? {
-              model: this.model ?? DEFAULT_MODEL,
-              ...(this.opts.sessionId === undefined ? {} : { sessionId: this.opts.sessionId }),
-            }
-          : { resume, model: this.model ?? 'default' }),
+          ? (this.opts.sessionId === undefined ? {} : { sessionId: this.opts.sessionId })
+          : { resume }),
         // Required for token-level deltas.
         includePartialMessages: true,
         // A classifier, not a bypass: under `bypassPermissions` the SDK approves everything before `canUseTool` is reached, which is why the destructive gate rides the hook instead (ONL-2190).
@@ -1019,13 +1158,14 @@ export class AgentSession {
         },
         mcpServers: {
           [STUDIO_MCP_SERVER]: studioToolServer({
+            ...(this.opts.placement === undefined ? {} : { placement: this.opts.placement }),
             ...(this.opts.projectSetup ? { projectSetup: this.opts.projectSetup } : {}),
             ...(this.opts.onSaveAttachment ? { onSaveAttachment: this.opts.onSaveAttachment } : {}),
             ...(this.opts.onDeleteProjectFile ? { onDeleteProjectFile: this.opts.onDeleteProjectFile } : {}),
             onArtifact: (verb, input) => this.opts.onArtifact?.(verb, input) ??
               Promise.resolve({ ok: false as const, reason: 'No project is attached to this artifact session.' }),
             // Both forward: dropping `cwd` collapsed a monorepo's apps into one server-book entry with every suite green (ONL-1995).
-            onServerRunning: (port, cwd) => this.opts.onServerRunning?.(port, cwd),
+            ...(this.opts.onServerRunning ? { onServerRunning: (port: number | undefined, cwd: string | undefined) => this.opts.onServerRunning?.(port, cwd) } : {}),
             onFrameWorking: (frameId, words) => this.opts.onFrameWorking?.(frameId, words),
             onWaitingOn: (what) => this.opts.onWaitingOn?.(what),
             onCreateProjectTab: () =>
@@ -1154,28 +1294,17 @@ export class AgentSession {
       }
     } catch (err) {
       this.settleAll();
+      this.discardLocalPrompts();
       settleUndelivered(this.log, this.undelivered, 'discarded');
       this.log.cancelOpenToolCalls(this.interrupting ? 'Interrupted' : 'Session error');
-      if (!this.closed) {
-        const ended = this.log.turnTally();
-        if (ended !== undefined) {
-          const stopReason = this.interrupting ? 'interrupted' : 'provider_error';
-          const retries = retryTelemetry(this.log.events, HARNESSES.claude.countsRetryAttempts, this.retryEventsFrom);
-          this.log.push({ type: 'turn.ended', turnId: ended.turnId, stopReason, isError: !this.interrupting, filesChanged: ended.filesChanged });
-          this.opts.onTurnEnded?.({
-            ...ended, stopReason, origin: this.turnOrigin,
-            retryAttempts: retries.retry_observed_count,
-            retryLastStatus: retries.retry_last_status,
-            ...(retries.retry_error_kind === null ? {} : { retryErrorKind: retries.retry_error_kind }),
-          });
-        }
-      }
+      if (!this.closed) this.endAbandonedTurn();
       // No `result` reaches the reducer on this path, so its per-turn state is drained here.
       forgetTurnState(this.log);
       this.lifecycle.dispatch({ type: 'turn-abandoned' });
       this.setStreaming(false);
       this.emitState();
       this.q = undefined;
+      this.cancelModelChanges();
 
       // A teardown makes the SDK throw on the way out; surfaced, it banners every Stop.
       if (this.closed || this.interrupting) return;
@@ -1205,6 +1334,7 @@ export class AgentSession {
 
   /** Rebuilt per message: a captured-once object goes stale on `interrupting`. */
   private handleOptions(): {
+    modelPick: string | undefined;
     interrupted: boolean;
     previousTotalCostUsd: number;
     onCost: (sample: CostSample) => void;
@@ -1214,6 +1344,7 @@ export class AgentSession {
     captureImage: (bytes: Uint8Array) => ImageRef | null;
   } {
     return {
+      modelPick: pickedModel(this.modelSelection),
       interrupted: this.interrupting,
       previousTotalCostUsd: this.previousTotalCostUsd,
       onCost: (sample) => {

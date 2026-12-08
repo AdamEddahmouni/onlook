@@ -13,6 +13,7 @@ import type {
   TurnTokens,
   WelcomeProject,
 } from '@studio/events';
+import { modelSelectionFor } from '@studio/events';
 import type { Env } from '../../env/shell-env.js';
 import { readProjectAttachment } from '../../images/store.js';
 import { log as makeLog } from '../../log/index.js';
@@ -259,13 +260,13 @@ export class AcpSession implements AgentBackend {
         type: 'session.started',
         cwd: this.cwd,
         harnessId: 'opencode',
-        ...(this.model === undefined ? {} : { model: this.model }),
+        ...(this.model === undefined ? {} : { modelSelection: modelSelectionFor(this.model) }),
         ...(created.sessionId === undefined ? {} : { sdkSessionId: created.sessionId }),
       });
       this.log.push({
         type: 'session.settings',
         ...(advertised.length === 0 ? {} : { models: advertised }),
-        ...(this.model === undefined ? {} : { model: this.model }),
+        ...(this.model === undefined ? {} : { modelSelection: modelSelectionFor(this.model, current) }),
         // Only what this backend actually enforces: the composer offers no dead switches.
         permissionModes: ['default', 'plan'],
         permissionMode: this.mode,
@@ -617,7 +618,7 @@ export class AcpSession implements AgentBackend {
     const accepted = await this.selectModel(model);
     if (!accepted) return { accepted: false };
     this.model = model;
-    this.log.push({ type: 'session.settings', model });
+    this.log.push({ type: 'session.settings', modelSelection: { kind: 'picked', model } });
     return { accepted: true };
   }
 

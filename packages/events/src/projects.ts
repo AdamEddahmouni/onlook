@@ -53,9 +53,13 @@ export type ProjectImportRefusalReason =
   | 'busy'
   /** The bucket is swept-prefixed and still carries the creating marker, so the boot sweep removes it whole (ONL-2522). */
   | 'being-cleaned-up'
-  | 'fields-incomplete';
+  | 'fields-incomplete'
+  | 'runtime-unavailable';
 
 export type ProjectImportEntryPoint = 'discovered' | 'picked';
+
+/** Telemetry's entry points: `outside-agent` is main's own door and never crosses IPC (ONL-3462). */
+export type ProjectImportTelemetryEntryPoint = ProjectImportEntryPoint | 'outside-agent';
 
 export interface ProjectImportRequest {
   /** A discovered row's handle, or the folder the picker answered. */
@@ -66,13 +70,15 @@ export interface ProjectImportRequest {
 /** Listed, not opened: the imported Project arrives as an ordinary card (ONL-2522). */
 export type ProjectImportOutcome =
   | { ok: true }
-  | { ok: false; reason: ProjectImportRefusalReason };
+  | { ok: false; reason: ProjectImportRefusalReason; detail?: string };
 
 export interface OpenProjectRequest {
   workspacePath: string;
+  background?: boolean;
 }
 
 export type OpenProjectResult =
+  | { ok: true; focused: true }
   | {
       ok: true;
       workspace: WorkspaceCreated;
