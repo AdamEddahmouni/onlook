@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'bun:test';
 import type { AgentConnection, StudioEvent } from '@studio/events';
 import type { BackendState } from '../backend.js';
-import { AcpSession } from './session.js';
+import { AcpSession, acpSessionRequest } from './session.js';
 
 interface Peer {
   respond(id: number | string, result: unknown): void;
@@ -43,6 +43,24 @@ const offered: PermissionParams = {
     { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
   ],
 };
+
+describe('acpSessionRequest', () => {
+  const servers = [{ name: 'onlook', url: 'http://127.0.0.1:1/mcp/token', headers: [] }];
+
+  it('starts a new session when there is nothing to resume', () => {
+    expect(acpSessionRequest(undefined, 'C:\\work', servers)).toEqual({
+      method: 'session/new',
+      params: { cwd: 'C:\\work', mcpServers: servers },
+    });
+  });
+
+  it('resumes a stored session without replaying it', () => {
+    expect(acpSessionRequest('ses_1', 'C:\\work', servers)).toEqual({
+      method: 'session/resume',
+      params: { sessionId: 'ses_1', cwd: 'C:\\work', mcpServers: servers },
+    });
+  });
+});
 
 describe('AcpSession permissions', () => {
   it('keeps the request open when the answer was never offered', () => {

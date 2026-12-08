@@ -21,6 +21,7 @@ import type { AgentBackend, BackendState, ModelPick } from '../backend.js';
 import { EventLog } from '../event-log.js';
 import type { TurnSummary } from '../event-log.js';
 import { buildPromptContent, formatArtifactAttachments, resolveAttachments, splitAttachments } from '../prompt-content.js';
+import { rememberAcpSession, storedAcpSession } from '../sessions.js';
 import { onlookMcpServers } from './mcp.js';
 import { StdioRpc, type RpcHandlers } from './rpc.js';
 
@@ -71,6 +72,20 @@ interface SessionNewResult {
 interface AcpUpdate {
   sessionUpdate?: string;
   [key: string]: unknown;
+}
+
+/**
+ * `session/resume` reconnects without replaying the conversation, which Onlook's own transcript
+ * already holds. No stored id, or an agent that no longer knows it, falls back to `session/new`.
+ */
+export function acpSessionRequest(
+  resumeId: string | undefined,
+  cwd: string,
+  mcpServers: readonly unknown[],
+): { method: 'session/new' | 'session/resume'; params: Record<string, unknown> } {
+  return resumeId === undefined
+    ? { method: 'session/new', params: { cwd, mcpServers } }
+    : { method: 'session/resume', params: { sessionId: resumeId, cwd, mcpServers } };
 }
 
 interface PendingPermission {
@@ -246,8 +261,20 @@ export class AcpSession implements AgentBackend {
 
       // Onlook's outside-agent server, when this launch runs one: canvas tools without a
       // second copy of their schemas. Empty when it is off, which leaves the agent alone.
-      const created = (await peer.request('session/new', { cwd: this.cwd, mcpServers: onlookMcpServers() })) as SessionNewResult;
-      this.sessionId = created.sessionId;
+      const mcpServers = onlookMcpServers();
+      const resumeId = storedAcpSession(this.cwd);
+      const start = acpSessionRequest(resumeId, this.cwd, mcpServers);
+      let created: SessionNewResult;
+      try {
+        created = (await peer.request(start.method, start.params)) as SessionNewResult;
+      } catch (error) {
+        if (resumeId === undefined) throw error;
+        logger.warn('opencode session/resume refused; starting fresh', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        created = (await peer.request('session/new', { cwd: this.cwd, mcpServers })) as SessionNewResult;
+      }
+      this.sessionId = created.sessionId ?? resumeId;
       const advertised = this.modelChoices(created);
       const current = created.configOptions?.find((option) => option.id === 'model')?.currentValue ?? created.models?.currentModelId;
       this.model = this.model ?? current;
@@ -258,13 +285,14 @@ export class AcpSession implements AgentBackend {
         if (!picked && current !== undefined) this.model = current;
       }
       if (this.mode === 'plan') this.mode = (await this.selectMode('plan')) ? 'plan' : 'default';
+      if (this.sessionId !== undefined) rememberAcpSession(this.cwd, this.sessionId, this.model);
 
       this.log.push({
         type: 'session.started',
         cwd: this.cwd,
         harnessId: 'opencode',
         ...(this.model === undefined ? {} : { modelSelection: modelSelectionFor(this.model) }),
-        ...(created.sessionId === undefined ? {} : { sdkSessionId: created.sessionId }),
+        ...(this.sessionId === undefined ? {} : { sdkSessionId: this.sessionId }),
       });
       this.log.push({
         type: 'session.settings',

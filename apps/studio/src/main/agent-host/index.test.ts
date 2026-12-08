@@ -47,6 +47,7 @@ import { preferenceFor, rememberAllowRules, resetPreferencesCache } from './pref
 import { readTranscript, resetTranscriptCache, writeTranscript } from './transcript.js';
 import { archiveChat, readArchivedChats, resetChatHistoryCache } from './chat-history.js';
 import {
+  rememberAcpSession,
   rememberAppServerThread,
   rememberSession,
   resetSessionsCache,
@@ -3447,6 +3448,14 @@ describe('each Project keeps the runtime that answered it (ONL-2914)', () => {
     rememberAppServerThread(cwd, 'thread-1');
     expect(await sessionResumable(cwd)).toBe(false);
     setProjectHarness(cwd, 'codex');
+    expect(await sessionResumable(cwd)).toBe(true);
+  });
+
+  test('cooling asks an OpenCode Project about its stored ACP session', async () => {
+    const [cwd] = projects('cooling-acp', ['a']) as [string];
+    setProjectHarness(cwd, 'opencode');
+    expect(await sessionResumable(cwd)).toBe(false);
+    rememberAcpSession(cwd, 'acp-session-1');
     expect(await sessionResumable(cwd)).toBe(true);
   });
 

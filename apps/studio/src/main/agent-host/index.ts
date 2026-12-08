@@ -173,6 +173,7 @@ import {
   harnessIdOf,
   planSession,
   rememberSession,
+  storedAcpSession,
   storedAppServerThread,
   storedHarness,
   type SessionHarness,
@@ -1447,7 +1448,7 @@ export class AgentHost {
     await checkWslTools(cwd, ['git', 'node', harness === 'appserver' ? 'codex' : 'claude']);
 
     // A resume restores the conversation into the model only; the transcript is ours (ONL-1913).
-    // The CLI harnesses own their own sessions: ACP keeps one per child, and a TUI has none to resume.
+    // ACP resumes its stored session without replaying it, and a TUI has none to resume.
     const plan =
       harness === 'appserver'
         ? ({ kind: 'appserver' } as const)
@@ -1464,9 +1465,11 @@ export class AgentHost {
     const isResume =
       plan.kind === 'appserver'
         ? storedAppServerThread(cwd) !== undefined
-        : plan.kind === 'acp' || plan.kind === 'pty'
-          ? false
-          : plan.kind === 'resume';
+        : plan.kind === 'acp'
+          ? storedAcpSession(cwd) !== undefined
+          : plan.kind === 'pty'
+            ? false
+            : plan.kind === 'resume';
     const preference = ((): ChatPreference => {
       try {
         return (isResume ? preferenceFor(cwd, harness) : seedPreference(cwd, harness)) ?? {};
@@ -2203,6 +2206,8 @@ export async function sessionResumable(cwd: string): Promise<boolean> {
   await prefetchProjectHarness(cwd);
   const harness = storedHarness(projectHarness(cwd));
   if (harness === 'appserver') return storedAppServerThread(cwd) !== undefined;
+  if (harness === 'acp') return storedAcpSession(cwd) !== undefined;
+  if (harness === 'pty') return false;
   const plan = await planSession(cwd);
   return plan.kind === 'resume';
 }
