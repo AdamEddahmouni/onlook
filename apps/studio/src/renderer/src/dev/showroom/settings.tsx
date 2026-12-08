@@ -34,8 +34,10 @@ import {
   type ReadinessFixtureId,
 } from '../../settings/fixtures.js';
 import type { Readiness } from '../../settings/readiness.js';
-import { AnalyticsRow, DefaultAgentRow, DefaultEffortRow, DefaultModelRow, SettingsSection } from '../../settings/rows.js';
+import { AnalyticsRow, DefaultAgentRow, DefaultEffortRow, DefaultModelRow, PANE_LEADING, SettingsSection, agentAccessRows } from '../../settings/rows.js';
 import { SETTINGS_CONTENT_WIDTH, SettingsPane } from '../../settings/SettingsPane.js';
+import { agentAccessSettings } from '../../settings/SettingsSurface.js';
+import type { AgentAccessState } from '../../agent/agentAccess.js';
 import { noop, type Category, type Gallery, type Story } from './Showroom.js';
 
 const BOX = { width: SETTINGS_CONTENT_WIDTH, flex: '0 0 auto' } as const;
@@ -337,6 +339,18 @@ const CATEGORIES: Category[] = [
     ],
   },
   {
+    id: 'agent-access',
+    title: 'Agent apps with access — the account’s grants, each with Sign out',
+    stories: [
+      { id: 'settings-agent-access-grants', title: 'Three grants', render: () => <AgentAccessStill state={ACCESS} /> },
+      { id: 'settings-agent-access-revoke-failed', title: 'A sign-out that failed', render: () => <AgentAccessStill state={{ ...ACCESS, revokeFailed: 'claude-ai' }} /> },
+      { id: 'settings-agent-access-revoking', title: 'Signing one out', render: () => <AgentAccessStill state={{ ...ACCESS, revoking: 'codex' }} /> },
+      { id: 'settings-agent-access-empty', title: 'No grants', render: () => <AgentAccessStill state={{ ...ACCESS, grants: [] }} /> },
+      { id: 'settings-agent-access-loading', title: 'Loading', render: () => <AgentAccessStill state={{ ...ACCESS, phase: 'loading', grants: [] }} /> },
+      { id: 'settings-agent-access-failed', title: 'The list could not load', render: () => <AgentAccessStill state={{ ...ACCESS, phase: 'failed', grants: [] }} /> },
+    ],
+  },
+  {
     id: 'pane',
     title: 'The pane — title and sections in the design order',
     stories: [
@@ -368,6 +382,26 @@ const CATEGORIES: Category[] = [
   modalCategory('modal-nav-focus', 'Modal — nav focus', 'the ring a keyboard leaves on an area', { initial: 'global' }),
   modalCategory('modal-setup-sheet', 'Modal — harness setup over Global', 'the sheet opens in place, over the modal that asked for it', { initial: 'global', sheet: true }),
 ];
+
+const ACCESS_NOW = Date.UTC(2026, 11, 8, 16);
+const ACCESS: AgentAccessState = {
+  phase: 'ready',
+  loadedAt: ACCESS_NOW,
+  revoking: null,
+  revokeFailed: null,
+  grants: [
+    { clientId: 'claude-code', kind: 'claude-code', name: 'Claude Code', lastUsedAt: ACCESS_NOW - 2 * 3_600_000 },
+    { clientId: 'claude-ai', kind: 'claude-ai', name: 'Claude', lastUsedAt: ACCESS_NOW - 3 * 86_400_000 },
+    { clientId: 'codex', kind: 'codex', name: 'Codex', lastUsedAt: null },
+  ],
+};
+
+function AgentAccessStill({ state }: { state: AgentAccessState }): React.JSX.Element {
+  const props = agentAccessSettings(state);
+  return <VStack style={{ ...BOX, ...PANE_LEADING }} data-testid="agent-access-still">
+    {props !== undefined && <SettingsSection label={t('account.agentAccess.title')} description={t('account.agentAccess.description')} testId="settings-section-agent-access">{agentAccessRows(props)}</SettingsSection>}
+  </VStack>;
+}
 
 export const SETTINGS_GALLERY: Gallery = {
   id: 'settings',

@@ -52,5 +52,19 @@
   "account.gallery.default": "デフォルト",
   "account.gallery.hover": "ホバー",
   "account.gallery.focus": "キーボードフォーカス",
-  "account.gallery.longEmail": "長いメールアドレス"
+  "account.gallery.longEmail": "長いメールアドレス",
+  "account.agentAccess.title": "アクセス権のあるエージェントアプリ",
+  "account.agentAccess.description": "どのコンピューターでも、Onlook アカウントでサインインしているアプリです。",
+  "account.agentAccess.revoke": "サインアウト",
+  "account.agentAccess.loading": "確認中…",
+  "account.agentAccess.failed": "アクセス権のあるアプリを確認できませんでした。",
+  "account.agentAccess.empty": "アクセス権のあるエージェントアプリはありません。",
+  "account.agentAccess.revokeFailed": "サインアウトできませんでした。もう一度お試しください。",
+  "account.agentAccess.lastUsed.never": "まだ使用されていません",
+  "account.agentAccess.lastUsed.justNow": "最終使用：たった今",
+  "account.agentAccess.lastUsed.minutes": "最終使用：{n} 分前",
+  "account.agentAccess.lastUsed.hours": "最終使用：{n} 時間前",
+  "account.agentAccess.lastUsed.days": "最終使用：{n} 日前",
+  "account.agentAccess.lastUsed.weeks": "最終使用：{n} 週間前",
+  "account.agentAccess.lastUsed.years": "最終使用：{n} 年前"
 }

@@ -41,3 +41,17 @@ export interface AgentAppActivity {
   id: AgentAppId | null;
   what: 'connected' | 'called';
 }
+
+/** The cloud's name for the kind of app holding a grant; `claude-ai` is Claude chat's connector. */
+export type AgentAccessKind = 'claude-code' | 'claude-ai' | 'codex' | 'chatgpt' | 'antigravity' | 'opencode' | 'other';
+
+/** An agent app signed in to Onlook's hosted server with the person's account, on any computer. `lastUsedAt` is milliseconds since the epoch. */
+export interface AgentAccessGrant {
+  clientId: string;
+  kind: AgentAccessKind;
+  name: string;
+  lastUsedAt: number | null;
+}
+
+/** `unavailable`: no hosted server for this launch, or nobody signed in. */
+export type AgentAccessList = { status: 'ok'; grants: AgentAccessGrant[] } | { status: 'unavailable' };

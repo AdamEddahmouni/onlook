@@ -10,10 +10,11 @@ import { useFlag } from '../flags/store.js';
 import { carriesEffort, offersTipsReset, selectedDefaults, type SelectedDefaults } from './derive.js';
 import { readinessByHarness } from './readiness.js';
 import { SettingsSections } from './SettingsPane.js';
-import type { AgentAppsRowsProps, ResetTipsRowProps } from './rows.js';
+import type { AgentAccessRowsProps, AgentAppsRowsProps, ResetTipsRowProps } from './rows.js';
 import { t } from '@studio/i18n';
 import { agentAppView, openAgentSetup, refreshAgentApps, useAgentAppsStore, useAgentSetupOn } from '../agent/agentApps.js';
 import { actionLabel, agentAppName, runAgentAppAction, statusText } from '../agent/AgentAppsDialogHost.js';
+import { agentAppOf, lastUsedText, loadAgentAccess, revokeAgentAccess, useAgentAccessStore, watchAgentAccess, type AgentAccessState } from '../agent/agentAccess.js';
 import { useSettingsStore } from './store.js';
 import { ExperimentalPane, SettingsNavigation, type SettingsPaneId } from './ExperimentalPane.js';
 
@@ -83,6 +84,9 @@ export function SettingsSurface(): React.JSX.Element {
 
   const isAgentSetupOn = useAgentSetupOn();
   const agentApps = useAgentAppsSettings(isAgentSetupOn);
+  const isAgentAccessOn = useFlag('cloudMcp');
+  useEffect(() => (isAgentAccessOn ? watchAgentAccess() : undefined), [isAgentAccessOn]);
+  const agentAccess = agentAccessSettings(useAgentAccessStore());
 
   const models = {
     value: selected.model,
@@ -112,6 +116,7 @@ export function SettingsSurface(): React.JSX.Element {
         effort={effort}
         {...(isTipsResetOffered ? { tips: { state: tipsState, onReset: onResetTips } } : {})}
         {...(agentApps === undefined ? {} : { agentApps })}
+        {...(agentAccess === undefined ? {} : { agentAccess })}
       />}
       {open === null ? null : (
         <SetupDialogHost
@@ -148,5 +153,27 @@ function useAgentAppsSettings(isOn: boolean): AgentAppsRowsProps | undefined {
     connectLabel: t('settings.agentApps.connect'),
     connectButton: t('onboarding.agentApps.connect'),
     onConnect: () => openAgentSetup({ entryPoint: 'settings' }),
+  };
+}
+
+export function agentAccessSettings(state: AgentAccessState): AgentAccessRowsProps | undefined {
+  const { phase, grants, loadedAt, revoking, revokeFailed } = state;
+  if (phase === 'hidden') return undefined;
+  return {
+    phase,
+    isRevoking: revoking !== null,
+    onRetry: () => void loadAgentAccess(),
+    rows: grants.map((grant) => {
+      const app = agentAppOf(grant.kind);
+      const lastUsed = lastUsedText(grant.lastUsedAt, loadedAt);
+      return {
+        clientId: grant.clientId,
+        name: app === undefined ? grant.name : agentAppName(app),
+        lastUsed: t(lastUsed.key, lastUsed.params),
+        isRevoking: revoking === grant.clientId,
+        isRevokeFailed: revokeFailed === grant.clientId,
+        onRevoke: () => void revokeAgentAccess(grant.clientId),
+      };
+    }),
   };
 }

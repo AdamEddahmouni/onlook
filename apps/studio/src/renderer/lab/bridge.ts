@@ -255,6 +255,8 @@ const answers: Omit<StudioBridge, Inert> & Partial<Pick<StudioBridge, Inert>> = 
   agentAppsConnect: async ({ id }) => ({ ok: true, row: { id, isInstalled: true, entry: 'current' } }),
   agentAppsRemove: async (id) => ({ ok: true, row: { id, isInstalled: true, entry: 'none' } }),
   agentAppsCheck: async () => 'signed-in',
+  agentAccessList: async () => ({ status: 'unavailable' }),
+  agentAccessRevoke: async () => {},
   agentAppsSignIn: async (id) => ({ ok: true, row: { id, isInstalled: true, entry: 'current' } }),
   onboardingComplete: async () => {},
 

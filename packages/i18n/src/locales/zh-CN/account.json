@@ -52,5 +52,19 @@
   "account.gallery.default": "默认",
   "account.gallery.hover": "悬停",
   "account.gallery.focus": "键盘焦点",
-  "account.gallery.longEmail": "较长的电子邮件地址"
+  "account.gallery.longEmail": "较长的电子邮件地址",
+  "account.agentAccess.title": "有访问权限的智能体应用",
+  "account.agentAccess.description": "在任意电脑上用 Onlook 账户登录的应用。",
+  "account.agentAccess.revoke": "退出登录",
+  "account.agentAccess.loading": "正在检查…",
+  "account.agentAccess.failed": "无法检查哪些应用有访问权限。",
+  "account.agentAccess.empty": "没有智能体应用有访问权限。",
+  "account.agentAccess.revokeFailed": "无法退出登录，请重试。",
+  "account.agentAccess.lastUsed.never": "尚未使用",
+  "account.agentAccess.lastUsed.justNow": "刚刚使用过",
+  "account.agentAccess.lastUsed.minutes": "{n} 分钟前使用过",
+  "account.agentAccess.lastUsed.hours": "{n} 小时前使用过",
+  "account.agentAccess.lastUsed.days": "{n} 天前使用过",
+  "account.agentAccess.lastUsed.weeks": "{n} 周前使用过",
+  "account.agentAccess.lastUsed.years": "{n} 年前使用过"
 }

@@ -454,3 +454,40 @@ export function agentAppsRows({ rows, connectLabel, connectButton, onConnect }: 
     <SettingsRow key="connect" label={connectLabel} testId="settings-agent-app-connect" control={<Button label={connectButton} variant="secondary" size="sm" onClick={onConnect} />} />,
   ];
 }
+
+interface AgentAccessSettingsRow {
+  clientId: string;
+  name: string;
+  lastUsed: string;
+  isRevoking: boolean;
+  isRevokeFailed: boolean;
+  onRevoke: () => void;
+}
+
+export interface AgentAccessRowsProps {
+  phase: 'loading' | 'ready' | 'failed';
+  rows: readonly AgentAccessSettingsRow[];
+  isRevoking: boolean;
+  onRetry: () => void;
+}
+
+/** Agent apps signed in with the person's Onlook account, each with its Sign out; or why there are none to show. */
+export function agentAccessRows({ phase, rows, isRevoking, onRetry }: AgentAccessRowsProps): ReactNode[] {
+  if (phase === 'loading') return [<SettingsRow key="loading" label={t('account.agentAccess.loading')} testId="settings-agent-access-loading" control={null} />];
+  if (phase === 'failed') {
+    return [<SettingsRow key="failed" label={t('account.agentAccess.failed')} testId="settings-agent-access-failed" control={<Button label={t('account.retry')} variant="secondary" size="sm" onClick={onRetry} />} />];
+  }
+  if (rows.length === 0) return [<SettingsRow key="empty" label={t('account.agentAccess.empty')} testId="settings-agent-access-empty" control={null} />];
+  return rows.map((row) => (
+    <VStack key={row.clientId} gap={0} width="100%">
+      <SettingsRow
+        label={row.name}
+        description={row.lastUsed}
+        testId="settings-agent-access-grant"
+        facts={{ state: row.isRevoking ? 'revoking' : row.isRevokeFailed ? 'revoke-failed' : 'idle' }}
+        control={<Button label={t('account.agentAccess.revoke')} variant="secondary" size="sm" isLoading={row.isRevoking} isDisabled={isRevoking} onClick={row.onRevoke} />}
+      />
+      {row.isRevokeFailed && <Text type="supporting" role="alert" style={{ color: 'var(--color-error)', paddingInline: 'var(--spacing-5)', paddingBottom: 'var(--spacing-3)' }}>{t('account.agentAccess.revokeFailed')}</Text>}
+    </VStack>
+  ));
+}
