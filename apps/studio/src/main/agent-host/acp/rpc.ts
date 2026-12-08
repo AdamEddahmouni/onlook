@@ -1,4 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { signalGroup, startChild } from '../../env/child.js';
+import { isWindows } from '../../env/platform.js';
+import { executableCommand } from '../../env/windows.js';
 
 /**
  * ACP is newline-delimited JSON-RPC 2.0: every frame carries `jsonrpc`, unlike codex's app-server,
@@ -50,6 +53,7 @@ export class StdioRpc {
   private buffer = '';
   private nextId = 1;
   private closed = false;
+  private exited = false;
   private readonly deadlineMs: number;
 
   constructor(
@@ -59,10 +63,17 @@ export class StdioRpc {
     private readonly handlers: RpcHandlers = {},
   ) {
     this.deadlineMs = options.deadlineMs ?? 30_000;
-    this.child = spawn(command, [...args], {
+    // A globally installed CLI is often a `.cmd` shim on Windows, which `spawn` cannot run
+    // directly: `executableCommand` goes through cmd.exe for those, and leaves real
+    // executables alone.
+    const launch = executableCommand(command, [...args]);
+    this.child = startChild(launch.bin, launch.args, {
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       env: options.env ?? process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      ...(launch.windowsVerbatimArguments === undefined
+        ? {}
+        : { windowsVerbatimArguments: launch.windowsVerbatimArguments }),
     });
 
     this.child.stdout?.setEncoding('utf8');
@@ -72,6 +83,7 @@ export class StdioRpc {
 
     this.child.on('error', (error: Error) => this.fail(new Error(`could not start ${command}: ${error.message}`)));
     this.child.on('exit', (code, signal) => {
+      this.exited = true;
       this.fail(new RpcClosedError(`the agent exited (${signal ?? String(code)})`));
       this.handlers.onExit?.(code, signal);
     });
@@ -119,10 +131,21 @@ export class StdioRpc {
     }
     this.pending.clear();
     this.child.stdin?.end();
-    this.child.kill('SIGTERM');
-    // A child that ignores SIGTERM would outlive the session and hold the worktree.
-    const kill = setTimeout(() => this.child.kill('SIGKILL'), 2_000);
-    kill.unref();
+    // Windows has no graceful signal for a tree: the polite close is stdin's EOF, and the
+    // tree ends only if that did not work. Elsewhere SIGTERM goes first, as before.
+    if (isWindows()) {
+      const kill = setTimeout(() => {
+        if (!this.exited) signalGroup(this.child, 'SIGKILL', 'signal-child');
+      }, 2_000);
+      kill.unref();
+    } else {
+      this.child.kill('SIGTERM');
+      // A child that ignores SIGTERM would outlive the session and hold the worktree.
+      const kill = setTimeout(() => {
+        if (!this.exited) this.child.kill('SIGKILL');
+      }, 2_000);
+      kill.unref();
+    }
   }
 
   private write(frame: Frame): void {
