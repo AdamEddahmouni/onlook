@@ -613,8 +613,7 @@ export function ChatPanel({
     payloadVersion.current = composerEditVersion;
     wasRestoring.current = isComposerRestoring;
   }, [composerEditVersion, isComposerRestoring, finishRecall]);
-  // Not merely "a connection is plausible": an ACP agent with no session yet refuses a prompt.
-  const isConnected = connectionRemedyBusy === undefined && isComposerConnected(connection.status) && isAgentReady;
+  const isConnected = connectionRemedyBusy === undefined && isComposerConnected(connection.status);
   const verdict = connectionVerdict(connection);
   const [dismissedVerdict, setDismissedVerdict] = useState<string | undefined>(undefined);
   const rowHarness = state.harnessId ?? connection.harness ?? 'claude';
@@ -978,7 +977,8 @@ export function ChatPanel({
         <ComposerSlot render={composerValueSlot} value={composerValue} synchronize={synchronizeRecall}>{(composerValue) => {
           const hasDraft = canSubmitComposer(true, composerValue, hasComposerPayload);
           const isResume = state.interrupted === true && !state.isStreaming && !hasDraft && onResume !== undefined;
-          const canSend = !isComposerRestoring && !isAgentSwitching && isConnected && (isResume || hasDraft);
+          // The input stays editable while an ACP session starts; only sending waits for it.
+          const canSend = !isComposerRestoring && !isAgentSwitching && isConnected && isAgentReady && (isResume || hasDraft);
           const action = state.isStreaming && !hasDraft ? 'stop' : isResume ? 'resume' : 'send';
           return (
         <ChatComposer
@@ -989,7 +989,8 @@ export function ChatPanel({
             onComposerChange(value);
           }}
           onSubmit={(text) => {
-            if (isComposerRestoring || isAgentSwitching) return;
+            // The composer's own Enter path, beside the keydown gate below.
+            if (isComposerRestoring || isAgentSwitching || !isAgentReady) return;
             finishRecall('send');
             return onSend(text);
           }}
@@ -1078,7 +1079,7 @@ export function ChatPanel({
                   shiftKey: event.shiftKey,
                   isComposing: event.nativeEvent.isComposing,
                   keyCode: event.nativeEvent.keyCode,
-                  isConnected,
+                  isConnected: isConnected && isAgentReady,
                   text: composerValue,
                   hasPayload: hasComposerPayload,
                 });

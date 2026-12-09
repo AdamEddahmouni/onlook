@@ -65,7 +65,12 @@ test('the real OpenCode answers in the Project chat', async () => {
     // The fix: a draft alone does not enable Send before the ACP session exists.
     await expect(send).toBeEnabled({ timeout: 180_000 });
     await send.click();
-    await expect(window.getByTestId(TESTID.chatMessage).filter({ hasText: 'real-opencode-e2e' })).toBeVisible({ timeout: 180_000 });
+    // Assistant only: the user's own prompt carries the same words.
+    await expect(
+      window.locator('[data-testid="chat-message"][data-role="assistant"]').filter({ hasText: 'real-opencode-e2e' }),
+    ).toBeVisible({ timeout: 180_000 });
+    await expect(send).toHaveAccessibleName('Send', { timeout: 30_000 });
+    await expect(window.locator('[data-testid="chat-message"][data-kind="error"]')).toHaveCount(0);
   } finally {
     await closeStudio(app);
     cleanupTempFixtures();

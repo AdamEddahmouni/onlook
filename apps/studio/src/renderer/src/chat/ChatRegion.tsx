@@ -62,6 +62,7 @@ import { useSkillComposer } from './useSkillComposer.js';
 import type { AgentSkill, SkillAttachment } from '@studio/events';
 import { useEditorImageDrop } from './useEditorImageDrop.js';
 import { submitPrompt, type PromptSubmitResult } from './submitPrompt.js';
+import { isAgentReady as agentReady } from './agentReadiness.js';
 import { registerChatSubmit, type ChatSubmitRequest } from './submitRegistry.js';
 import { artifactChipId, planRecalledElements, planRecalledFrames, restoredArtifactLabels } from './draftRestore.js';
 import { usePromptRecall, type RecalledPayload } from './usePromptRecall.js';
@@ -492,7 +493,7 @@ export function ChatRegion(): React.JSX.Element {
   const harnessId = session.state.harnessId ?? session.connection.harness;
   // ACP announces its backend session when it is ready. Before that, main refuses a prompt
   // outright, so the composer must not offer to send one.
-  const isAgentReady = session.state.sessionId !== undefined || session.connection.harness !== 'opencode';
+  const isAgentReady = agentReady({ sessionId: session.state.sessionId, connectionHarness: session.connection.harness });
   const setupClaude = useAgentSetupStore((state) => state.claude);
   const setupCodex = useAgentSetupStore((state) => state.codex);
   const connection = connectionForChat(session.connection, setupCodex);

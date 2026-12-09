@@ -3,7 +3,7 @@ import { expect, it } from 'bun:test';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatPanel } from '@studio/chat-ui';
-import { createSessionProjection, SUGGEST_NEXT_TASKS_TOOL, transcriptStructureOf, type SessionState, type StudioEvent } from '@studio/events';
+import { createSessionProjection, emptyState, SUGGEST_NEXT_TASKS_TOOL, transcriptStructureOf, type SessionState, type StudioEvent } from '@studio/events';
 import { chatStrings } from './chatStrings.js';
 
 it.each([
@@ -54,6 +54,51 @@ it.each([
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-send"]')!.click());
     expect(resumes).toBe(1);
     expect(stops).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    if (offsetParent) Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'offsetParent');
+  }
+});
+
+it('keeps a draft while the ACP session starts, then sends by Enter and by button', async () => {
+  const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+  Object.defineProperty(HTMLElement.prototype, 'offsetParent', { configurable: true, get: () => null });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  const render = (ready: boolean) => act(async () => root.render(
+    <ChatPanel
+      state={{ ...emptyState, items: [] }}
+      connection={{ status: 'ok', harness: 'opencode' }}
+      strings={chatStrings('OpenCode', 'opencode', false)}
+      composerValue="Change the button"
+      onComposerChange={() => {}}
+      onSend={(text) => { sent.push(text); }}
+      onInterrupt={() => {}}
+      onRespond={() => {}}
+      onCopy={() => {}}
+      isAgentReady={ready}
+      chevronIcon={() => <span />}
+    />,
+  ));
+  try {
+    await render(false);
+    // The composer mounts after its first paint; drafting is still possible, only send waits.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const editable = container.querySelector('textarea, [contenteditable="true"]')!;
+    expect(editable).not.toBeNull();
+    expect(container.querySelector('[data-testid="chat-send"]')!.hasAttribute('disabled')).toBe(true);
+    await act(async () => editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(sent).toEqual([]);
+
+    await render(true);
+    await act(async () => editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(sent).toEqual(['Change the button']);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="chat-send"]')!.click());
+    expect(sent).toEqual(['Change the button', 'Change the button']);
   } finally {
     await act(async () => root.unmount());
     container.remove();
