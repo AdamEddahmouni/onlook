@@ -75,7 +75,7 @@ describe('StdioRpc', () => {
       peer.respond('srv-1', { ok: true });
       expect(await answered.promise).toEqual({ ok: true });
     } finally {
-      peer.close();
+      await peer.close();
     }
   });
 
@@ -84,7 +84,7 @@ describe('StdioRpc', () => {
     try {
       await expect(peer.request('hang', {}, 100)).rejects.toThrow(/did not answer within 100ms/);
     } finally {
-      peer.close();
+      await peer.close();
     }
   });
 
@@ -101,8 +101,15 @@ describe('StdioRpc', () => {
       peer.notify('garbage', {});
       expect(await garbage.promise).toContain('not a frame');
     } finally {
-      peer.close();
+      await peer.close();
     }
+  });
+
+  it('does not report an exit it asked for', async () => {
+    const exits: unknown[] = [];
+    const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 }, { onExit: (code) => exits.push(code) });
+    await peer.close();
+    expect(exits).toEqual([]);
   });
 
   it('reports an exit nobody asked for', async () => {
@@ -119,7 +126,7 @@ describe('StdioRpc', () => {
       await expect(peer.request('huge', {}, 5_000)).rejects.toThrow(/larger than 8 MiB/);
       expect(peer.isClosed).toBe(true);
     } finally {
-      peer.close();
+      await peer.close();
     }
   });
 
@@ -132,7 +139,7 @@ describe('StdioRpc', () => {
       // `spawn` alone refuses a `.cmd`; reaching the fixture proves the shim went through cmd.exe.
       expect(await peer.request('ping', { n: 1 })).toEqual({ pong: 1 });
     } finally {
-      peer.close();
+      await peer.close();
     }
   });
 });

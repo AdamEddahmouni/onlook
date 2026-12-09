@@ -32,8 +32,8 @@ const TERMINAL_TOOL_STATUS: ReadonlySet<string> = new Set(['completed', 'failed'
 
 export interface AcpSessionOptions {
   readonly cwd: string;
-  /** The `opencode` executable, resolved by the caller so this module does no PATH walking. */
-  readonly bin: string;
+  /** The `opencode` executable, resolved by the caller so this module does no PATH walking. Absent means it was not found: this session must not guess at one. */
+  readonly bin?: string;
   /** The login-shell environment the executable was found in; absent means the inherited one. */
   readonly env?: Env;
   readonly onEvent: (event: StudioEvent) => void;
@@ -212,6 +212,17 @@ export class AcpSession implements AgentBackend {
   }
 
   private async connect(): Promise<void> {
+    const bin = this.opts.bin;
+    if (bin === undefined) {
+      // Nothing was resolved: never hand a bare name to `spawn`, which would search a PATH the
+      // resolver just refused.
+      const message = 'opencode was not found on the user PATH';
+      this.log.push({ type: 'session.error', message, code: 'cli_missing' });
+      this.opts.onConnection({ status: 'cli_missing', harness: 'opencode', detail: message });
+      this.publishState();
+      return;
+    }
+
     const handlers: RpcHandlers = {
       onNotification: (method, params) => this.onNotification(method, params),
       onRequest: (id, method, params) => this.onRequest(id, method, params),
@@ -228,7 +239,7 @@ export class AcpSession implements AgentBackend {
     // resolved env is the same one its executable was found in.
     const childEnv = this.opts.env === undefined ? undefined : withOnlookPermissions(this.opts.env);
     const peer = new StdioRpc(
-      this.opts.bin,
+      bin,
       ['acp'],
       { cwd: this.cwd, ...(childEnv === undefined ? {} : { env: childEnv }), deadlineMs: 120_000 },
       handlers,
@@ -279,9 +290,13 @@ export class AcpSession implements AgentBackend {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn('opencode acp did not connect', { error: message });
+      // A handshake that failed leaves a live child behind: it would outlive the session and
+      // hold the worktree. Closing before announcing keeps the announced state the real one.
+      await peer.close(500);
       const missing = message.includes('could not start');
       this.log.push({ type: 'session.error', message, code: missing ? 'cli_missing' : 'unknown' });
       this.opts.onConnection({ status: missing ? 'cli_missing' : 'error', harness: 'opencode', detail: message });
+      this.publishState();
     }
   }
 
@@ -746,7 +761,7 @@ export class AcpSession implements AgentBackend {
       if (tally !== undefined) this.opts.onTurnEnded?.({ ...tally, stopReason: 'interrupted' });
     }
     this.streaming = false;
-    this.peer?.close();
+    await this.peer?.close();
     this.publishState();
     this.opts.onEnded?.({ reason: 'interrupted', durationMs: 0, turnCount: this.log.turnCount });
   }

@@ -50,6 +50,26 @@ const offered: PermissionParams = {
   ],
 };
 
+describe('AcpSession without a resolved executable', () => {
+  it('announces cli_missing instead of searching the PATH again', async () => {
+    const events: StudioEvent[] = [];
+    const connections: AgentConnection[] = [];
+    const session = new AcpSession({
+      cwd: tmpdir(),
+      onEvent: (event) => events.push(event),
+      onState: () => {},
+      onConnection: (connection) => connections.push(connection),
+    });
+
+    await (session as unknown as { connect(): Promise<void> }).connect();
+
+    expect(connections).toEqual([
+      { status: 'cli_missing', harness: 'opencode', detail: 'opencode was not found on the user PATH' },
+    ]);
+    expect(events.some((event) => event.type === 'session.error')).toBe(true);
+  });
+});
+
 describe('AcpSession permissions', () => {
   it('keeps the request open when the answer was never offered', () => {
     const { session, events, answered } = makeSession();

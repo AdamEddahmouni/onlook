@@ -46,15 +46,15 @@ export async function probeAcpConnection(timeoutMs = 20_000): Promise<AgentConne
       detail: message,
     };
   } finally {
-    peer.close();
+    await peer.close();
   }
 }
 
 export async function createAcpSession(options: Omit<AcpSessionOptions, 'bin' | 'env'>): Promise<AgentBackend> {
   const resolved = await opencodeBin(options.cwd);
+  // No bare-name fallback: a PATH the resolver just refused must not be searched again by `spawn`.
   return new AcpSession({
     ...options,
-    bin: resolved?.bin ?? 'opencode',
-    ...(resolved === undefined ? {} : { env: resolved.env }),
+    ...(resolved === undefined ? {} : { bin: resolved.bin, env: resolved.env }),
   });
 }
