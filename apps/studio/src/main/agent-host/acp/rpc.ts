@@ -10,6 +10,9 @@ import { executableCommand } from '../../env/windows.js';
 
 type RequestId = number | string;
 
+/** A peer that never sends a newline must not grow the buffer without bound. */
+const MAX_FRAME_CHARS = 8 * 1024 * 1024;
+
 interface RpcError {
   code: number;
   message: string;
@@ -80,6 +83,8 @@ export class StdioRpc {
     this.child.stdout?.on('data', (chunk: string) => this.read(chunk));
     this.child.stderr?.setEncoding('utf8');
     this.child.stderr?.on('data', (chunk: string) => this.handlers.onStderr?.(chunk));
+    // A write to a child that just died arrives here, not in `write`'s try/catch.
+    this.child.stdin?.on('error', (error: Error) => this.fail(error));
 
     this.child.on('error', (error: Error) => this.fail(new Error(`could not start ${command}: ${error.message}`)));
     this.child.on('exit', (code, signal) => {
@@ -164,6 +169,10 @@ export class StdioRpc {
       this.buffer = this.buffer.slice(newline + 1);
       if (line !== '') this.dispatch(line);
       newline = this.buffer.indexOf('\n');
+    }
+    if (this.buffer.length > MAX_FRAME_CHARS) {
+      this.fail(new Error(`the agent sent a frame larger than ${String(MAX_FRAME_CHARS / (1024 * 1024))} MiB`));
+      this.close();
     }
   }
 

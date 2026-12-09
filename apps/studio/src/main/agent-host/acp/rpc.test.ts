@@ -24,6 +24,8 @@ process.stdin.on('data', (chunk) => {
       // no answer on purpose
     } else if (frame.method === 'garbage') {
       process.stdout.write('not a frame\n');
+    } else if (frame.method === 'huge') {
+      process.stdout.write('x'.repeat(9 * 1024 * 1024));
     } else if (frame.id === 'srv-1' && frame.result !== undefined) {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'answered', params: frame.result }) + '\n');
     } else if (frame.method === 'bye') {
@@ -98,6 +100,24 @@ describe('StdioRpc', () => {
     try {
       peer.notify('garbage', {});
       expect(await garbage.promise).toContain('not a frame');
+    } finally {
+      peer.close();
+    }
+  });
+
+  it('reports an exit nobody asked for', async () => {
+    const exit = deferred<number | null>();
+    new StdioRpc(process.execPath, ['-e', 'process.exit(3)'], { deadlineMs: 5_000 }, {
+      onExit: (code) => exit.resolve(code),
+    });
+    expect(await exit.promise).toBe(3);
+  });
+
+  it('refuses a frame that never ends', async () => {
+    const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 });
+    try {
+      await expect(peer.request('huge', {}, 5_000)).rejects.toThrow(/larger than 8 MiB/);
+      expect(peer.isClosed).toBe(true);
     } finally {
       peer.close();
     }

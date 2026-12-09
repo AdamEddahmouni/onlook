@@ -5,7 +5,9 @@ import type { BackendState } from '../backend.js';
 import { AcpSession } from './session.js';
 
 interface Peer {
+  isClosed: boolean;
   respond(id: number | string, result: unknown): void;
+  respondError(id: number | string, code: number, message: string): void;
 }
 
 interface PermissionParams {
@@ -25,9 +27,13 @@ function makeSession() {
     onConnection: (connection) => connections.push(connection),
   });
   const answered: { id: number | string; result: unknown }[] = [];
-  const peer: Peer = { respond: (id, result) => answered.push({ id, result }) };
+  const peer: Peer = {
+    isClosed: false,
+    respond: (id, result) => answered.push({ id, result }),
+    respondError: (id, code, message) => answered.push({ id, result: { code, message } }),
+  };
   (session as unknown as { peer: Peer }).peer = peer;
-  return { session, events, states, answered };
+  return { session, events, states, answered, peer };
 }
 
 function ask(session: AcpSession, id: number, params: PermissionParams): void {
@@ -96,5 +102,67 @@ describe('AcpSession permissions', () => {
     const { session, answered } = makeSession();
     expect(session.respond('missing', 'allow-once')).toBe(false);
     expect(answered).toEqual([]);
+  });
+
+  it('refuses an answer once the peer is closed', () => {
+    const { session, answered, peer } = makeSession();
+    ask(session, 11, offered);
+    peer.isClosed = true;
+
+    expect(session.respond('11', 'allow-once')).toBe(false);
+    expect(answered).toEqual([]);
+    expect(session.needsAttention).toBe(true);
+  });
+
+  it('never draws an unknown option kind as consent', () => {
+    const { session, events } = makeSession();
+    ask(session, 12, { toolCall: { toolCallId: 'call-3' }, options: [{ optionId: 'future', name: 'Future option', kind: 'something_new' }] });
+
+    const request = events.find((event) => event.type === 'permission.requested');
+    expect(request).toMatchObject({ options: [{ optionId: 'future', kind: 'reject_once' }] });
+    expect(session.respond('12', 'future')).toBe(true);
+    expect(events.find((event) => event.type === 'permission.resolved')).toMatchObject({ outcome: 'deny' });
+  });
+
+  it('keeps the question parked until the last request is answered', () => {
+    const { session, answered } = makeSession();
+    ask(session, 13, offered);
+    ask(session, 14, offered);
+    expect(session.questionParkedSince).toBeDefined();
+
+    expect(session.respond('13', 'allow-once')).toBe(true);
+    expect(session.questionParkedSince).toBeDefined();
+
+    expect(session.respond('14', 'allow-once')).toBe(true);
+    expect(session.questionParkedSince).toBeUndefined();
+    expect(answered).toHaveLength(2);
+  });
+
+  it('dismisses every parked request at once', async () => {
+    const { session, events, answered } = makeSession();
+    ask(session, 15, offered);
+    ask(session, 16, offered);
+
+    expect(await session.dismissQuestion()).toBe(true);
+
+    expect(answered).toEqual([
+      { id: 15, result: { outcome: { outcome: 'cancelled' } } },
+      { id: 16, result: { outcome: { outcome: 'cancelled' } } },
+    ]);
+    expect(events.filter((event) => event.type === 'permission.resolved' && event.dismissed === true)).toHaveLength(2);
+    expect(session.needsAttention).toBe(false);
+    expect(session.questionParkedSince).toBeUndefined();
+    expect(await session.dismissQuestion()).toBe(false);
+  });
+
+  it('refuses a repeated request id instead of replacing the first request', () => {
+    const { session, answered } = makeSession();
+    ask(session, 17, offered);
+    ask(session, 17, offered);
+
+    expect(answered).toEqual([
+      { id: 17, result: { code: -32600, message: 'duplicate permission request id 17' } },
+    ]);
+    expect(session.respond('17', 'allow-once')).toBe(true);
   });
 });
