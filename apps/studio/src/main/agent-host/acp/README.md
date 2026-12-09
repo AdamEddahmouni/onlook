@@ -17,9 +17,10 @@
 ## Permissions
 
 OpenCode's own policy decides what it asks about. Onlook adds an inline policy
-(`permissions.ts`, `OPENCODE_CONFIG_CONTENT`) that asks before edits and shell commands,
-unless the person already set inline content. Inline content is authoritative while set, so
-this ask also outranks a Project or global allow rule. The agent's
+(`permissions.ts`, `OPENCODE_CONFIG_CONTENT`) that asks before edits and shell commands. It
+merges those asks into existing inline content, ahead of the person's own rules, so an
+explicit allow or deny still wins. Inline content is authoritative while set, so this ask
+also outranks a Project or global allow rule. The agent's
 `session/request_permission` becomes Onlook's approval card, and an answer is accepted only
 when it names an option the agent offered. Plan mode is OpenCode's read-only mode.
 
