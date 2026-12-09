@@ -24,6 +24,8 @@ process.stdin.on('data', (chunk) => {
       // no answer on purpose
     } else if (frame.method === 'garbage') {
       process.stdout.write('not a frame\n');
+    } else if (frame.method === 'huge') {
+      process.stdout.write('x'.repeat(9 * 1024 * 1024));
     } else if (frame.id === 'srv-1' && frame.result !== undefined) {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'answered', params: frame.result }) + '\n');
     } else if (frame.method === 'bye') {
@@ -116,6 +118,16 @@ describe('StdioRpc', () => {
       onExit: (code) => exit.resolve(code),
     });
     expect(await exit.promise).toBe(3);
+  });
+
+  it('refuses a frame that never ends', async () => {
+    const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 });
+    try {
+      await expect(peer.request('huge', {}, 5_000)).rejects.toThrow(/larger than 8 MiB/);
+      expect(peer.isClosed).toBe(true);
+    } finally {
+      await peer.close();
+    }
   });
 
   it('launches a batch shim on Windows', async () => {
