@@ -490,6 +490,9 @@ export function ChatRegion(): React.JSX.Element {
 
   // The session's harness wins; the panel mounts before a session and `undefined` reads as Claude (ONL-2108).
   const harnessId = session.state.harnessId ?? session.connection.harness;
+  // ACP announces its backend session when it is ready. Before that, main refuses a prompt
+  // outright, so the composer must not offer to send one.
+  const isAgentReady = session.state.sessionId !== undefined || session.connection.harness !== 'opencode';
   const setupClaude = useAgentSetupStore((state) => state.claude);
   const setupCodex = useAgentSetupStore((state) => state.codex);
   const connection = connectionForChat(session.connection, setupCodex);
@@ -1294,6 +1297,7 @@ export function ChatRegion(): React.JSX.Element {
           }),
           isEscapeClaimed: isPicking || elementSelections.length > 0,
           isAgentSwitching: isAgentSwitching || isSendInFlight,
+          isAgentReady,
         },
         transcript: {
           ...PANEL_ICONS,

@@ -177,6 +177,8 @@ export interface ChatPanelProps {
   composerEditVersion?: string;
   isComposerRestoring?: boolean;
   isAgentSwitching?: boolean;
+  /** False while an agent that reports readiness (ACP) has started no session: a send would be refused, not held. */
+  isAgentReady?: boolean;
   onRestoreComposer?: (prompt: RetryPrompt, isDraft: boolean) => void;
   onRecallStart?: () => void;
   recallHandleRef?: RefObject<RecallHandle | null>;
@@ -507,6 +509,7 @@ export function ChatPanel({
   composerEditVersion,
   isComposerRestoring = false,
   isAgentSwitching = false,
+  isAgentReady = true,
   onRestoreComposer,
   onRecallStart,
   recallHandleRef,
@@ -610,7 +613,8 @@ export function ChatPanel({
     payloadVersion.current = composerEditVersion;
     wasRestoring.current = isComposerRestoring;
   }, [composerEditVersion, isComposerRestoring, finishRecall]);
-  const isConnected = connectionRemedyBusy === undefined && isComposerConnected(connection.status);
+  // Not merely "a connection is plausible": an ACP agent with no session yet refuses a prompt.
+  const isConnected = connectionRemedyBusy === undefined && isComposerConnected(connection.status) && isAgentReady;
   const verdict = connectionVerdict(connection);
   const [dismissedVerdict, setDismissedVerdict] = useState<string | undefined>(undefined);
   const rowHarness = state.harnessId ?? connection.harness ?? 'claude';

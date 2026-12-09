@@ -207,6 +207,11 @@ describe('service failure switching (ONL-2958, ONL-2612)', () => {
     expect(tagOf(markup, 'chat-send').includes('disabled')).toBe(isAgentSwitching);
   });
 
+  it.each([false, true])('blocks an explicit send until the agent session is ready: %s', (isAgentReady) => {
+    const markup = renderFailure({ isAgentReady });
+    expect(tagOf(markup, 'chat-send').includes('disabled')).toBe(!isAgentReady);
+  });
+
   it('takes the layer over the chat away while a limit notice holds the composer (ONL-2812)', () => {
     const overChat = { overChat: <span data-testid="over-chat-probe" /> };
     const limited: TranscriptItem = { kind: 'error', id: 'limit', message: '', code: 'rate_limited', limit: { window: 'session', resetsAt: 7_200 }, retry: failed };
