@@ -7,6 +7,10 @@ import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { cleanupTempFixtures, mcpClient, makeWorkspaceRoot } from '@studio/fixtures';
 import { TESTID } from './contract.js';
+import { decidePermission, unresolvedPermissions, type PermissionEvent } from './support/permissions.js';
+import { isPng } from './support/png.js';
+import { resolveRequestedFile } from './support/preview.js';
+import { unexpectedChanges } from './support/source.js';
 import {
   addCodebaseFromFolder,
   closeStudio,
@@ -85,7 +89,8 @@ test('the real OpenCode restyles the live Frame', async () => {
     ...FIRST_RUN_ENV,
     STUDIO_WORKSPACE_ROOT: workspaceRoot,
     STUDIO_STATE_ROOT: stateRoot,
-    STUDIO_MCP_PORT: '47851',
+    // 0 lets the system pick: two live runs never collide on a port.
+    STUDIO_MCP_PORT: '0',
   });
   try {
     const window = await reachCanvas(app, site);
@@ -103,8 +108,12 @@ test('the real OpenCode restyles the live Frame', async () => {
 
     // The test owns the preview server, rooted at the worktree, so an agent edit is live.
     const server = createServer((request, response) => {
-      const name = (request.url ?? '/').split('?')[0] ?? '/';
-      const file = join(project, name === '/' ? 'index.html' : decodeURIComponent(name));
+      const file = resolveRequestedFile(project, request.url);
+      if (file === undefined) {
+        response.statusCode = 404;
+        response.end('outside');
+        return;
+      }
       try {
         response.setHeader('content-type', file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream');
         response.end(readFileSync(file));
@@ -145,7 +154,10 @@ test('the real OpenCode restyles the live Frame', async () => {
         return saved;
       };
       const before = await client.callTool('capture_frame', { project, frame_id: frameId });
-      console.log('BEFORE_SHOTS', savePictures('before', before), 'CONTENT', before.content.map((part) => (part as { type?: string }).type).join(','));
+      const beforeShots = savePictures('before', before);
+      console.log('BEFORE_SHOTS', beforeShots, 'CONTENT', before.content.map((part) => (part as { type?: string }).type).join(','));
+      expect(beforeShots.length).toBeGreaterThan(0);
+      for (const file of beforeShots) expect(isPng(readFileSync(file))).toBe(true);
 
       // The real agent turn through Onlook's composer.
       const send = window.getByTestId(TESTID.chatSend);
@@ -158,34 +170,35 @@ test('the real OpenCode restyles the live Frame', async () => {
       ).toEqual({ label: 'Send', disabled: false });
       let stop = false;
       const approved: string[] = [];
+      const answered = new Set<string>();
       const approver = (async () => {
         while (!stop) {
           const card = window.getByTestId('permission-request').first();
           if (await card.isVisible().catch(() => false)) {
             const snapshot = await window.evaluate(async () => await globalThis.studio.agentSnapshot({}));
-            const pending = snapshot.events.filter((event) => event.type === 'permission.requested').at(-1);
-            const detail = pending === undefined
-              ? 'none'
-              : JSON.stringify({ toolName: pending.toolName, input: pending.input }).slice(0, 600);
-            // Only this disposable Project's own files and its MCP server: the card's own
-            // text names no tool, so the snapshot event is the evidence.
-            const asked = pending?.input as { path?: string; project?: string } | undefined;
-            const relevant =
-              asked?.path?.startsWith(project) === true ||
-              asked?.project === project ||
-              /onlook/i.test(pending?.toolName ?? '');
-            console.log('PERMISSION', relevant ? 'allow' : 'deny', detail);
-            if (relevant) {
-              approved.push(detail);
-              await window.getByTestId('permission-allow').first().click().catch(() => undefined);
-            } else {
-              await window.getByTestId('permission-deny').first().click().catch(() => undefined);
+            // The card is correlated with the requests still open, never with the last
+            // historical one: an answered request must not approve a later card.
+            const open = unresolvedPermissions(snapshot.events as unknown as PermissionEvent[]);
+            const request = open.find((entry) => entry.requestId !== undefined && !answered.has(entry.requestId));
+            if (request?.requestId !== undefined) answered.add(request.requestId);
+            if (request === undefined) {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              continue;
             }
+            const previewUrl = `http://127.0.0.1:${port}/second.html`;
+            const decision = decidePermission(request, { project, previewUrl });
+            const detail = request === undefined
+              ? 'none'
+              : JSON.stringify({ requestId: request.requestId, toolName: request.toolName, input: request.input }).slice(0, 600);
+            console.log('PERMISSION', decision, detail, 'open', open.length);
+            if (decision === 'allow') approved.push(detail);
+            await window.getByTestId(decision === 'allow' ? 'permission-allow' : 'permission-deny').first().click().catch(() => undefined);
           } else {
             await new Promise((resolve) => setTimeout(resolve, 250));
           }
         }
       })();
+      const mark = (await window.evaluate(async () => await globalThis.studio.agentSnapshot({}))).lastSeq;
       try {
         await send.click();
         await new Promise((resolve) => setTimeout(resolve, 15_000));
@@ -204,20 +217,44 @@ test('the real OpenCode restyles the live Frame', async () => {
         }).slice(0, 2000));
         await expect.poll(() => readFileSync(join(project, 'styles.css'), 'utf8').toLowerCase().includes('#16a34a'), { timeout: 180_000 }).toBe(true);
         await expect(window.locator('[data-testid="chat-message"][data-role="assistant"]').filter({ hasText: 'DONE' })).toBeVisible({ timeout: 60_000 });
+
+        // VIS-006: the turn finished cleanly, with nothing left parked.
+        const finished = await window.evaluate(async () => await globalThis.studio.agentSnapshot({}));
+        const tail = finished.events.filter((event) => event.seq > mark);
+        console.log('TAIL', tail.map((event) => event.type).join(','));
+        expect(finished.isStreaming).toBe(false);
+        expect(tail.some((event) => event.type === 'turn.ended')).toBe(true);
+        expect(tail.filter((event) => event.type === 'session.error')).toEqual([]);
+        expect(unresolvedPermissions(tail as unknown as PermissionEvent[])).toEqual([]);
+        await expect(send).toHaveAccessibleName('Send');
       } finally {
         stop = true;
         await approver;
       }
       console.log('APPROVED', approved.length);
+      expect(approved.length).toBeGreaterThan(0);
 
       // A second Frame can only have come from the agent's native MCP call.
       const afterFrames = await client.callTool('list_frames', { project });
       console.log('FRAMES_AFTER', afterFrames.text.slice(0, 2000));
-      expect(afterFrames.text).toContain('Agent Frame');
+      const listed = JSON.parse(afterFrames.text) as { name: string; url: string; health?: string }[];
+      const agentFrame = listed.find((frame) => frame.name === 'Agent Frame');
+      expect(agentFrame).toBeDefined();
+      expect(agentFrame?.url).toBe(`http://127.0.0.1:${port}/second.html`);
+      expect(agentFrame?.health).toBe('live');
 
       const css = readFileSync(join(project, 'styles.css'), 'utf8');
       console.log('CSS', css);
       expect(css.toLowerCase()).toContain('#16a34a');
+
+      // VIS-004: the complete worktree state, tracked and untracked.
+      const status = execFileSync('git', ['-C', project, 'status', '--porcelain'], { encoding: 'utf8' });
+      console.log('STATUS', JSON.stringify(status));
+      expect(unexpectedChanges(status, ['styles.css'])).toEqual([]);
+      expect(status).toContain('styles.css');
+      const sourceDiff = execFileSync('git', ['-C', project, 'diff', '--', 'styles.css'], { encoding: 'utf8' });
+      expect(sourceDiff).toContain('#16a34a');
+      expect(sourceDiff).not.toContain('index.html');
 
       await client.callTool('evaluate_in_frame', { project, frame_id: frameId, script: 'location.reload(); true' });
       await expect.poll(async () => (await inspect()).text, { timeout: 45_000 }).toContain('rgb(22, 163, 74)');
@@ -227,10 +264,20 @@ test('the real OpenCode restyles the live Frame', async () => {
       expect(parsed.h1).toBe('Visual Fixture');
       expect(parsed.button).toBe('Act');
       expect(parsed.bg).toBe('rgb(22, 163, 74)');
-      const after = await client.callTool('capture_frame', { project, frame_id: frameId });
-      console.log('AFTER_SHOTS', savePictures('after', after));
+      // The agent's second Frame may have moved the view; show the edited one again, then
+      // capture until the tool answers with a picture rather than prose.
+      await client.callTool('show_frame', { project, frame_id: frameId }).catch(() => undefined);
+      let afterShots: string[] = [];
+      await expect.poll(async () => {
+        const after = await client.callTool('capture_frame', { project, frame_id: frameId });
+        afterShots = savePictures('after', after);
+        return afterShots.length;
+      }, { timeout: 30_000 }).toBeGreaterThan(0);
+      console.log('AFTER_SHOTS', afterShots);
+      for (const file of afterShots) expect(isPng(readFileSync(file))).toBe(true);
     } finally {
-      server.close();
+      await client.post({ method: 'DELETE' }).catch(() => undefined);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   } finally {
     await closeStudio(app);

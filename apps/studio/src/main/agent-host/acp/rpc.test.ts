@@ -120,6 +120,17 @@ describe('StdioRpc', () => {
     expect(await exit.promise).toBe(3);
   });
 
+  it('leaves a request with no deadline open until the peer answers or closes', async () => {
+    const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 });
+    let settled = false;
+    const pending = peer.request('hang', {}, 0).then(() => { settled = true; }, () => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(settled).toBe(false);
+    await peer.close();
+    await pending;
+    expect(settled).toBe(true);
+  });
+
   it('refuses a frame that never ends', async () => {
     const peer = new StdioRpc(process.execPath, [script], { deadlineMs: 5_000 });
     try {
