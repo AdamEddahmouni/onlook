@@ -190,6 +190,8 @@ export class AcpSession implements AgentBackend {
   private contextWindow: { used?: number; size?: number } = {};
   private turnCostUsd?: number;
   private lastTurn?: { id: string };
+  /** The prompt RPC still open, and whether its turn was ended locally. One at a time. */
+  private pendingPrompt?: { turnId: string; abandoned: boolean };
   private closed = false;
 
   constructor(options: AcpSessionOptions) {
@@ -603,10 +605,12 @@ export class AcpSession implements AgentBackend {
     origin: PromptOrigin = 'user',
     display?: { origin: PromptOrigin; hidden?: true },
   ): boolean {
-    if (this.closed || this.sessionId === undefined || this.log.isTurnLive) return false;
+    // An unanswered prompt owns the session: its late updates would land in the next turn.
+    if (this.closed || this.sessionId === undefined || this.peer === undefined || this.log.isTurnLive || this.pendingPrompt !== undefined) return false;
 
     const turnId = this.log.beginTurn(origin);
     this.lastTurn = { id: turnId };
+    this.pendingPrompt = { turnId, abandoned: false };
     this.turnCostUsd = undefined;
     this.log.push({
       type: 'message.user',
@@ -623,13 +627,21 @@ export class AcpSession implements AgentBackend {
       // No transport deadline: a turn lasts as long as the agent's work, and Stop settles it.
       ?.request('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(text, attachments, context) }, 0)
       .then((result) => {
+        // A response after a local stop, or after the next turn began, is not this turn's.
+        const pending = this.pendingPrompt;
+        if (pending?.turnId !== turnId || pending.abandoned) return;
         const response = result as { stopReason?: string; usage?: unknown } | null;
         this.finishTurn(response?.stopReason ?? 'end_turn', response?.usage);
       })
       .catch((error: unknown) => {
+        const pending = this.pendingPrompt;
+        if (pending?.turnId !== turnId || pending.abandoned) return;
         const message = error instanceof Error ? error.message : String(error);
         this.log.push({ type: 'session.error', message, code: 'unknown' });
         this.finishTurn('refusal');
+      })
+      .finally(() => {
+        if (this.pendingPrompt?.turnId === turnId) this.pendingPrompt = undefined;
       });
     return true;
   }
@@ -821,6 +833,13 @@ export class AcpSession implements AgentBackend {
     const deadline = setTimeout(() => {
       if (this.lastTurn !== stopped || !this.log.isTurnLive) return;
       this.endTurn('interrupted', 'the turn was stopped');
+      // The agent ignored cancellation. Its late answer could contaminate the next turn,
+      // so this session is retired; the host starts a fresh one on the next prompt.
+      const pending = this.pendingPrompt;
+      if (pending !== undefined) pending.abandoned = true;
+      const peer = this.peer;
+      this.sessionId = undefined;
+      void peer?.close(0).then(() => this.opts.onExited?.());
     }, 4_000);
     deadline.unref();
   }
@@ -843,6 +862,7 @@ export class AcpSession implements AgentBackend {
       if (tally !== undefined) this.opts.onTurnEnded?.({ ...tally, stopReason: 'interrupted' });
     }
     this.streaming = false;
+    this.pendingPrompt = undefined;
     await this.peer?.close();
     this.publishState();
     this.opts.onEnded?.({ reason: 'interrupted', durationMs: 0, turnCount: this.log.turnCount });

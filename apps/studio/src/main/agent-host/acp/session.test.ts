@@ -217,6 +217,41 @@ describe('AcpSession permissions', () => {
     expect(await session.dismissQuestion()).toBe(false);
   });
 
+  it('keeps one prompt in flight and ignores its late answer after a local stop', async () => {
+    const { session, events } = makeSession();
+    let settle: ((value: unknown) => void) | undefined;
+    const peer = {
+      ...((session as unknown as { peer: Peer }).peer),
+      notify: () => {},
+      close: async () => {},
+      request: (method: string, _params?: unknown, _deadline?: number) => {
+        if (method === 'session/prompt') return new Promise<unknown>((resolve) => { settle = resolve; });
+        return Promise.resolve({});
+      },
+    };
+    const internals = session as unknown as {
+      sessionId: string;
+      peer: typeof peer;
+      endTurn(reason: string, message: string): void;
+      pendingPrompt?: { abandoned: boolean };
+    };
+    internals.sessionId = 's';
+    internals.peer = peer;
+
+    expect(session.prompt('one')).toBe(true);
+    // An unanswered prompt owns the session: no second turn can start beside it.
+    expect(session.prompt('two')).toBe(false);
+
+    internals.endTurn('interrupted', 'the turn was stopped');
+    internals.pendingPrompt!.abandoned = true;
+    settle!({ stopReason: 'end_turn' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The late answer added no turn of its own, and the next prompt can begin.
+    expect(events.filter((event) => event.type === 'turn.ended')).toHaveLength(1);
+    expect(session.prompt('two')).toBe(true);
+  });
+
   it('refuses a repeated request id instead of replacing the first request', () => {
     const { session, answered } = makeSession();
     ask(session, 17, offered);

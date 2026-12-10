@@ -1,4 +1,5 @@
-import { isWithin } from './paths.js';
+import { isAbsolute, join, resolve } from 'node:path';
+import { isWithin, samePath } from './paths.js';
 
 export interface PermissionEvent {
   type: string;
@@ -34,25 +35,59 @@ interface AskedInput {
   name?: unknown;
 }
 
+const OLD_STYLE = '#cta { background: #2563eb; color: white; }';
+const NEW_STYLE = '#cta { background: #16a34a; color: white; }';
+const EDIT_KEYS = ['newString', 'oldString', 'path'];
+const FRAME_KEYS = ['name', 'project', 'url'];
+
+/** Exactly these keys: an extra argument is a different operation, however familiar it looks. */
+function sameKeys(given: readonly string[], expected: readonly string[]): boolean {
+  const wanted = [...expected].sort();
+  return given.length === wanted.length && [...given].sort().every((key, index) => key === wanted[index]);
+}
+
 /**
- * The only operations this fixture approves: its own `styles.css` edit from `#2563eb` to
- * `#16a34a`, or a Frame it asked the agent to add for the preview server. Everything else
- * is denied, including an edit to a sibling path that merely shares a prefix.
+ * The only operations this fixture approves:
+ * - its own `styles.css` edit, from `#2563eb` to `#16a34a`, by an edit tool that names
+ *   exactly that file and passes no other argument;
+ * - the Frame it asked the agent to add for the preview server.
+ * Everything else is denied, including a sibling path that shares a prefix, a different file
+ * in the Project, a shell command that happens to name the stylesheet, or a familiar edit
+ * with an extra argument.
  */
 export function decidePermission(request: PermissionEvent | undefined, scope: FixtureScope): 'allow' | 'deny' {
   if (request === undefined) return 'deny';
   const input = (request.input ?? {}) as AskedInput;
+  const keys = Object.keys(input);
+  const styles = join(scope.project, 'styles.css');
+  const tool = request.toolName ?? '';
+  // A tool that names its file can name it relatively, from the Project it runs in.
+  const toolPath = tool === '' ? undefined : (isAbsolute(tool) ? tool : resolve(scope.project, tool));
+  const isEditTool =
+    (toolPath !== undefined && samePath(toolPath, styles)) ||
+    /^(edit|write|str_replace|write_file)$/i.test(tool);
+  // The agent runs in the Project, so a relative path it names is relative to that worktree.
+  const named = typeof input.path === 'string'
+    ? (isAbsolute(input.path) ? input.path : resolve(scope.project, input.path))
+    : undefined;
   if (
-    typeof input.path === 'string' &&
-    isWithin(scope.project, input.path) &&
-    typeof input.oldString === 'string' &&
-    input.oldString.includes('#2563eb') &&
-    typeof input.newString === 'string' &&
-    input.newString.includes('#16a34a')
+    isEditTool &&
+    sameKeys(keys, EDIT_KEYS) &&
+    named !== undefined &&
+    isWithin(scope.project, named) &&
+    samePath(named, styles) &&
+    input.oldString === OLD_STYLE &&
+    input.newString === NEW_STYLE
   ) {
     return 'allow';
   }
-  if (input.project === scope.project && input.name === 'Agent Frame' && input.url === scope.previewUrl) {
+  if (
+    /create_frame|onlook/i.test(tool) &&
+    sameKeys(keys, FRAME_KEYS) &&
+    input.project === scope.project &&
+    input.url === scope.previewUrl &&
+    input.name === 'Agent Frame'
+  ) {
     return 'allow';
   }
   return 'deny';

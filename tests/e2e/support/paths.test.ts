@@ -2,7 +2,7 @@ import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
-import { isWithin } from './paths.js';
+import { isWithin, samePath } from './paths.js';
 
 describe('isWithin', () => {
   const root = mkdtempSync(join(tmpdir(), 'within-root-'));
@@ -40,5 +40,12 @@ describe('isWithin', () => {
   it('matches Windows case-insensitively', () => {
     if (process.platform !== 'win32') return;
     expect(isWithin(root, join(root.toUpperCase(), 'inside.txt'))).toBe(true);
+    expect(samePath(join(root, 'inside.txt'), join(root.toUpperCase(), 'INSIDE.TXT'))).toBe(true);
+  });
+
+  it('samePath is not a prefix or name match', () => {
+    expect(samePath(join(root, 'inside.txt'), join(root, 'other.txt'))).toBe(false);
+    expect(samePath(root, join(root, 'inside.txt'))).toBe(false);
+    expect(samePath(join(root, 'inside.txt'), join(root, 'inside.txt'))).toBe(true);
   });
 });

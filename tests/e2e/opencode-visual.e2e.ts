@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -42,6 +42,18 @@ function makeSite(): string {
   git(['add', '.']);
   git(['commit', '-qm', 'site']);
   return dir;
+}
+
+/** The card can render a moment before its event reaches the snapshot; wait briefly, then fail. */
+async function unresolvedById(window: Page, requestId: string): Promise<PermissionEvent | undefined> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const snapshot = await window.evaluate(async () => await globalThis.studio.agentSnapshot({}));
+    // JSON-RPC ids may be numbers; the card spells one as a string.
+    const found = unresolvedPermissions(snapshot.events as unknown as PermissionEvent[]).find((entry) => String(entry.requestId) === requestId);
+    if (found !== undefined) return found;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return undefined;
 }
 
 async function reachCanvas(app: ElectronApplication, site: string): Promise<Page> {
@@ -105,6 +117,7 @@ test('the real OpenCode restyles the live Frame', async () => {
     const projects = groups.flatMap((group) => group.projects);
     expect(projects.length).toBeGreaterThan(0);
     const project = projects[0]!.project;
+    const baseline = execFileSync('git', ['-C', project, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
     // The test owns the preview server, rooted at the worktree, so an agent edit is live.
     const server = createServer((request, response) => {
@@ -147,7 +160,8 @@ test('the real OpenCode restyles the live Frame', async () => {
         result.content.forEach((part, index) => {
           const image = part as { type?: string; data?: string };
           if (image.type !== 'image' || image.data === undefined) return;
-          const file = join(evidence, `${label}-${index}.png`);
+          // The Frame id is in the name: the evidence belongs to the Frame it was taken in.
+          const file = join(evidence, `${label}-${frameId}-${index}.png`);
           writeFileSync(file, Buffer.from(image.data, 'base64'));
           saved.push(file);
         });
@@ -175,22 +189,29 @@ test('the real OpenCode restyles the live Frame', async () => {
         while (!stop) {
           const card = window.getByTestId('permission-request').first();
           if (await card.isVisible().catch(() => false)) {
-            const snapshot = await window.evaluate(async () => await globalThis.studio.agentSnapshot({}));
-            // The card is correlated with the requests still open, never with the last
-            // historical one: an answered request must not approve a later card.
-            const open = unresolvedPermissions(snapshot.events as unknown as PermissionEvent[]);
-            const request = open.find((entry) => entry.requestId !== undefined && !answered.has(entry.requestId));
-            if (request?.requestId !== undefined) answered.add(request.requestId);
-            if (request === undefined) {
+            // The card carries the request id, so it is bound to that exact unresolved
+            // request: never to the latest historical one, and never by position.
+            // The card can go as fast as it came; re-read it without claiming the next one.
+            const requestId = await card.getAttribute('data-request-id', { timeout: 2_000 }).catch(() => null);
+            if (requestId === null || requestId === '') {
               await new Promise((resolve) => setTimeout(resolve, 250));
               continue;
             }
+            // A card we already answered can linger for a paint; wait for it to go, do not
+            // require its request to still be open.
+            if (answered.has(requestId)) {
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              continue;
+            }
+            const request = await unresolvedById(window, requestId);
+            if (request === undefined) throw new Error(`no unresolved permission request for card ${requestId}`);
+            answered.add(requestId);
             const previewUrl = `http://127.0.0.1:${port}/second.html`;
             const decision = decidePermission(request, { project, previewUrl });
             const detail = request === undefined
               ? 'none'
               : JSON.stringify({ requestId: request.requestId, toolName: request.toolName, input: request.input }).slice(0, 600);
-            console.log('PERMISSION', decision, detail, 'open', open.length);
+            console.log('PERMISSION', decision, detail);
             if (decision === 'allow') approved.push(detail);
             await window.getByTestId(decision === 'allow' ? 'permission-allow' : 'permission-deny').first().click().catch(() => undefined);
           } else {
@@ -201,7 +222,11 @@ test('the real OpenCode restyles the live Frame', async () => {
       const mark = (await window.evaluate(async () => await globalThis.studio.agentSnapshot({}))).lastSeq;
       try {
         await send.click();
-        await new Promise((resolve) => setTimeout(resolve, 15_000));
+        // Wait for the prompt to be taken, not for a fixed number of seconds.
+        await expect.poll(
+          async () => (await window.evaluate(async () => await globalThis.studio.agentSnapshot({}))).hasUserMessage,
+          { timeout: 30_000 },
+        ).toBe(true);
         const snapshot = await window.evaluate(async () => await globalThis.studio.agentSnapshot({}));
         const draft = await input.innerText().catch(() => '<none>');
         console.log('AFTER_SEND', JSON.stringify({
@@ -223,7 +248,12 @@ test('the real OpenCode restyles the live Frame', async () => {
         const tail = finished.events.filter((event) => event.seq > mark);
         console.log('TAIL', tail.map((event) => event.type).join(','));
         expect(finished.isStreaming).toBe(false);
-        expect(tail.some((event) => event.type === 'turn.ended')).toBe(true);
+        const ended = [...tail].reverse().find((event) => event.type === 'turn.ended') as { turnId?: string; stopReason?: string } | undefined;
+        const asked = [...tail].reverse().find((event) => event.type === 'message.user') as { turnId?: string } | undefined;
+        expect(ended).toBeDefined();
+        expect(asked).toBeDefined();
+        expect(ended?.turnId).toBe(asked?.turnId);
+        expect(['end_turn', 'completed', 'success']).toContain(ended?.stopReason);
         expect(tail.filter((event) => event.type === 'session.error')).toEqual([]);
         expect(unresolvedPermissions(tail as unknown as PermissionEvent[])).toEqual([]);
         await expect(send).toHaveAccessibleName('Send');
@@ -245,13 +275,17 @@ test('the real OpenCode restyles the live Frame', async () => {
 
       const css = readFileSync(join(project, 'styles.css'), 'utf8');
       console.log('CSS', css);
-      expect(css.toLowerCase()).toContain('#16a34a');
+      expect(css.trim()).toBe('#cta { background: #16a34a; color: white; }');
 
       // VIS-004: the complete worktree state, tracked and untracked.
       const status = execFileSync('git', ['-C', project, 'status', '--porcelain'], { encoding: 'utf8' });
       console.log('STATUS', JSON.stringify(status));
       expect(unexpectedChanges(status, ['styles.css'])).toEqual([]);
       expect(status).toContain('styles.css');
+      // Nothing staged, nothing ignored, and the baseline commit is still the head.
+      expect(execFileSync('git', ['-C', project, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).trim()).toBe('');
+      expect(status).not.toMatch(/^!!/m);
+      expect(execFileSync('git', ['-C', project, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()).toBe(baseline);
       const sourceDiff = execFileSync('git', ['-C', project, 'diff', '--', 'styles.css'], { encoding: 'utf8' });
       expect(sourceDiff).toContain('#16a34a');
       expect(sourceDiff).not.toContain('index.html');
@@ -285,4 +319,7 @@ test('the real OpenCode restyles the live Frame', async () => {
     rmSync(stateRoot, { recursive: true, force: true });
     rmSync(site, { recursive: true, force: true });
   }
+  // The test owned these, so it removes them.
+  expect(existsSync(stateRoot)).toBe(false);
+  expect(existsSync(site)).toBe(false);
 });
