@@ -213,7 +213,8 @@ test('the real OpenCode restyles the live Frame', async () => {
               : JSON.stringify({ requestId: request.requestId, toolName: request.toolName, input: request.input }).slice(0, 600);
             console.log('PERMISSION', decision, detail);
             if (decision === 'allow') approved.push(detail);
-            await window.getByTestId(decision === 'allow' ? 'permission-allow' : 'permission-deny').first().click().catch(() => undefined);
+            // The button inside the validated card, not the first button on the page.
+            await card.getByTestId(decision === 'allow' ? 'permission-allow' : 'permission-deny').click().catch(() => undefined);
           } else {
             await new Promise((resolve) => setTimeout(resolve, 250));
           }

@@ -39,6 +39,8 @@ const OLD_STYLE = '#cta { background: #2563eb; color: white; }';
 const NEW_STYLE = '#cta { background: #16a34a; color: white; }';
 const EDIT_KEYS = ['newString', 'oldString', 'path'];
 const FRAME_KEYS = ['name', 'project', 'url'];
+/** Exact identities, never a substring: a wrapper named `evil_create_frame` is not the tool. */
+const FRAME_TOOLS = new Set(['create_frame', 'onlook_create_frame', 'onlook__create_frame', 'mcp__onlook__create_frame']);
 
 /** Exactly these keys: an extra argument is a different operation, however familiar it looks. */
 function sameKeys(given: readonly string[], expected: readonly string[]): boolean {
@@ -82,7 +84,7 @@ export function decidePermission(request: PermissionEvent | undefined, scope: Fi
     return 'allow';
   }
   if (
-    /create_frame|onlook/i.test(tool) &&
+    FRAME_TOOLS.has(tool) &&
     sameKeys(keys, FRAME_KEYS) &&
     input.project === scope.project &&
     input.url === scope.previewUrl &&

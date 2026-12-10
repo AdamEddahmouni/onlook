@@ -82,5 +82,8 @@ describe('decidePermission', () => {
     expect(decidePermission(requested('2', 'onlook_create_frame', { ...frame, url: 'http://127.0.0.1:4000/index.html' }), scope)).toBe('deny');
     expect(decidePermission(requested('2', 'onlook_create_frame', { ...frame, extra: true }), scope)).toBe('deny');
     expect(decidePermission(requested('2', 'edit', frame), scope)).toBe('deny');
+    // Exact identity: a wrapper that merely contains the name is not the tool.
+    expect(decidePermission(requested('2', 'evil_create_frame', frame), scope)).toBe('deny');
+    expect(decidePermission(requested('2', 'create_frame_extra', frame), scope)).toBe('deny');
   });
 });

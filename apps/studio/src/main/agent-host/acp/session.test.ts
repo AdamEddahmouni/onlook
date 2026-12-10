@@ -15,7 +15,7 @@ interface PermissionParams {
   options?: readonly { optionId?: string; name?: string; kind?: string }[];
 }
 
-function makeSession() {
+function makeSession(onExited?: () => void) {
   const events: StudioEvent[] = [];
   const states: BackendState[] = [];
   const connections: AgentConnection[] = [];
@@ -25,6 +25,7 @@ function makeSession() {
     onEvent: (event) => events.push(event),
     onState: (state) => states.push(state),
     onConnection: (connection) => connections.push(connection),
+    ...(onExited === undefined ? {} : { onExited }),
   });
   const answered: { id: number | string; result: unknown }[] = [];
   const peer: Peer = {
@@ -251,6 +252,39 @@ describe('AcpSession permissions', () => {
     expect(events.filter((event) => event.type === 'turn.ended')).toHaveLength(1);
     expect(session.prompt('two')).toBe(true);
   });
+
+  it('retires a child that ignores cancellation after the real four seconds', async () => {
+    let exited = 0;
+    const { session, events } = makeSession(() => { exited += 1; });
+    let rejectPrompt: ((error: Error) => void) | undefined;
+    let closed = false;
+    const peer = {
+      ...((session as unknown as { peer: Peer }).peer),
+      notify: () => {},
+      close: async () => {
+        closed = true;
+        rejectPrompt?.(new Error('the session closed'));
+      },
+      request: (method: string) => {
+        if (method !== 'session/prompt') return Promise.resolve({});
+        return new Promise<unknown>((_resolve, reject) => { rejectPrompt = reject; });
+      },
+    };
+    const internals = session as unknown as { sessionId?: string; peer: typeof peer; pendingPrompt?: unknown };
+    internals.sessionId = 's';
+    internals.peer = peer;
+
+    expect(session.prompt('E2E_IGNORE_CANCEL')).toBe(true);
+    await session.interrupt();
+    await new Promise((resolve) => setTimeout(resolve, 4_200));
+
+    expect(closed).toBe(true);
+    expect(exited).toBe(1);
+    expect(internals.pendingPrompt).toBeUndefined();
+    expect(events.filter((event) => event.type === 'turn.ended')).toHaveLength(1);
+    // This session is retired; the host is told to start a fresh one next time.
+    expect(session.prompt('another')).toBe(false);
+  }, 10_000);
 
   it('refuses a repeated request id instead of replacing the first request', () => {
     const { session, answered } = makeSession();

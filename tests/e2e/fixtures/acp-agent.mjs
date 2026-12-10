@@ -86,6 +86,12 @@ async function runPrompt(id, params) {
     respond(id, { stopReason: 'end_turn' });
     return;
   }
+  if (text.includes('E2E_IGNORE_CANCEL')) {
+    // Never answers and never acknowledges session/cancel: the adapter's 4 s bound must
+    // end the turn and retire this child.
+    setInterval(() => chunk('ignoring '), 250);
+    return;
+  }
   chunk('Fixture streaming. ');
   if (text.includes('E2E_PERMISSION')) await permissionToolCall();
   if (text.includes('E2E_CANCEL')) {
